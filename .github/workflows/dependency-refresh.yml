@@ -1,3 +1,4 @@
+# Lockfile refresh verification run
 name: Dependency security refresh
 
 on:
