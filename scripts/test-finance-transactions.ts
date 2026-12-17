@@ -455,6 +455,8 @@ async function main() {
       email: 'identity-a@example.invalid',
       phoneOrWhatsapp: '+233200000101',
       shootType: 'Portrait',
+      preferredDate: '2026-12-30',
+      location: 'Accra',
       message: 'Identity conflict fixture A'
     });
     const identityClientB = await database.createInquiry({
@@ -462,6 +464,8 @@ async function main() {
       email: 'identity-b@example.invalid',
       phoneOrWhatsapp: '+233200000102',
       shootType: 'Portrait',
+      preferredDate: '2026-12-30',
+      location: 'Accra',
       message: 'Identity conflict fixture B'
     });
     const identityClientsBefore = await database.getClients();
@@ -471,6 +475,8 @@ async function main() {
         email: 'identity-a@example.invalid',
         phoneOrWhatsapp: '+233200000102',
         shootType: 'Portrait',
+        preferredDate: '2026-12-30',
+        location: 'Accra',
         message: 'Email belongs to A; phone belongs to B'
       }),
       (error: any) => error?.code === 'CLIENT_IDENTITY_CONFLICT'
