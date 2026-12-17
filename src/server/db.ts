@@ -1259,9 +1259,20 @@ export class Database {
         const snap = await transaction.get(ref);
         if (!snap.exists) return null;
         const inquiry = snap.data() as Inquiry;
-        const sanitized = sanitizeForFirestore(updates);
-        const updated = { ...inquiry, ...updates };
-        const statusChanged = Boolean(updates.status && updates.status !== inquiry.status);
+        const allowedStatuses: InquiryStatus[] = ['New', 'Contacted', 'Quoted', 'Confirmed', 'Completed', 'Cancelled', 'Archived'];
+        const inquiryUpdates: Partial<Pick<Inquiry, 'status' | 'notes'>> = {};
+        if (updates.status !== undefined) {
+          if (!allowedStatuses.includes(updates.status)) {
+            const error: any = new Error('Invalid inquiry status.');
+            error.code = 'INVALID_FINANCIAL_VALUE';
+            throw error;
+          }
+          inquiryUpdates.status = updates.status;
+        }
+        if (updates.notes !== undefined) inquiryUpdates.notes = String(updates.notes).trim();
+        const sanitized = sanitizeForFirestore(inquiryUpdates);
+        const updated = { ...inquiry, ...inquiryUpdates };
+        const statusChanged = Boolean(inquiryUpdates.status && inquiryUpdates.status !== inquiry.status);
         const audit = this.buildAuditLog(
           statusChanged ? 'Inquiry Status Changed' : 'Inquiry Updated',
           adminUsername,
