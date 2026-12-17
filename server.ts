@@ -1047,7 +1047,7 @@ async function startServer() {
       res.json(updated);
     } catch (err) {
       console.error('Error updating expense:', err);
-      res.status(500).json({ error: 'Failed to update expense entry' });
+      sendOperationError(res, err, 'Failed to update expense entry');
     }
   });
 
