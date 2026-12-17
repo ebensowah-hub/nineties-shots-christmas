@@ -1,0 +1,131 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+process.env.NODE_ENV = 'test';
+process.env.FORCE_PRODUCTION_STORAGE_GUARD_TEST = 'true';
+process.env.FIREBASE_PROJECT_ID = 'demo-nineties-shots-finance';
+process.env.FIRESTORE_EMULATOR_HOST = process.env.FIRESTORE_EMULATOR_HOST || '127.0.0.1:8080';
+process.env.ADMIN_INITIAL_PASSWORD = 'LocalEmulatorTestOnly2026!';
+const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nineties-finance-test-'));
+process.env.DB_FILE_PATH = path.join(tempDir, 'db.json');
+
+async function main() {
+  const [{ Database }, firebaseApp] = await Promise.all([
+    import('../src/server/db'),
+    import('firebase-admin/app')
+  ]);
+  const database = new Database();
+  try {
+    await database.init();
+    assert.equal(await database.isHealthy(), true, 'Firestore emulator should be healthy');
+
+    const inquiry = await database.createInquiry({
+      fullName: 'Finance Test Client',
+      email: 'finance-test@example.invalid',
+      phoneOrWhatsapp: '+233200000001',
+      shootType: 'Portrait',
+      preferredDate: '2026-12-20',
+      location: 'Accra',
+      budgetRange: 'GH₵100',
+      message: 'Automated Firestore transaction test'
+    });
+
+    const booking = await database.createBooking({
+      inquiryId: inquiry.id,
+      clientName: inquiry.clientName,
+      clientEmail: inquiry.email,
+      clientPhone: inquiry.phone,
+      serviceTitle: 'Portrait',
+      date: '2026-12-20',
+      quoteAmount: 100,
+      depositAmount: 25,
+      additionalPayment: 10,
+      finalPayment: 0,
+      refundAmount: 5,
+      bookingStatus: 'Confirmed'
+    }, 'ci-test');
+
+    assert.equal(booking.totalPaid, 30);
+    assert.equal(booking.paymentStatus, 'Partially Paid');
+
+    const clientsAfterCreate = await database.getClients('finance-test@example.invalid');
+    assert.equal(clientsAfterCreate.length, 1);
+    assert.equal(clientsAfterCreate[0].bookingsCount, 1);
+    assert.equal(clientsAfterCreate[0].totalRevenue, 30);
+
+    await assert.rejects(
+      () => database.createBooking({
+        inquiryId: inquiry.id,
+        clientName: inquiry.clientName,
+        clientEmail: inquiry.email,
+        clientPhone: inquiry.phone,
+        serviceTitle: 'Duplicate conversion',
+        date: '2026-12-20',
+        quoteAmount: 100
+      }, 'ci-test'),
+      (error: any) => error?.code === 'DUPLICATE_CONVERSION'
+    );
+
+    const updated = await database.updateBooking(booking.id, {
+      depositAmount: 50,
+      additionalPayment: 10,
+      refundAmount: 0,
+      bookingStatus: 'Completed',
+      paymentStatus: 'Refunded',
+      totalPaid: 999999
+    }, 'ci-test');
+    assert.ok(updated);
+    assert.equal(updated.totalPaid, 60, 'server must recalculate paid amount');
+    assert.equal(updated.paymentStatus, 'Partially Paid', 'client-supplied payment status must be ignored');
+    assert.equal(updated.bookingStatus, 'Completed');
+
+    const clientsAfterUpdate = await database.getClients('finance-test@example.invalid');
+    assert.equal(clientsAfterUpdate[0].totalRevenue, 60);
+    assert.equal(clientsAfterUpdate[0].completedShootsCount, 1);
+
+    await assert.rejects(
+      () => database.updateBooking(booking.id, { refundAmount: 1000 }, 'ci-test'),
+      (error: any) => error?.code === 'INVALID_FINANCIAL_VALUE'
+    );
+    const unchanged = await database.getBookingById(booking.id);
+    assert.equal(unchanged?.totalPaid, 60, 'invalid refund must not alter stored booking');
+
+    const expense = await database.createExpense({
+      amount: 20.5,
+      description: 'Emulator test expense',
+      category: 'Equipment',
+      date: '2026-12-17',
+      paymentMethod: 'Mobile Money'
+    }, 'ci-test');
+    assert.equal(expense.amount, 20.5);
+
+    const updatedExpense = await database.updateExpense(expense.id, { amount: 25.75 }, 'ci-test');
+    assert.equal(updatedExpense?.amount, 25.75);
+    assert.equal(await database.deleteExpense(expense.id, 'ci-test'), true);
+    assert.equal(await database.getExpenseById(expense.id), null);
+
+    assert.equal(await database.deleteBooking(booking.id, 'ci-test'), true);
+    assert.equal(await database.getBookingById(booking.id), null);
+    const clientsAfterDelete = await database.getClients('finance-test@example.invalid');
+    assert.equal(clientsAfterDelete[0].bookingsCount, 0);
+    assert.equal(clientsAfterDelete[0].completedShootsCount, 0);
+    assert.equal(clientsAfterDelete[0].totalRevenue, 0);
+
+    const auditLogs = await database.getAuditLogs();
+    for (const action of ['Booking Created', 'Booking Updated', 'Booking Deleted', 'Expense Created', 'Expense Updated', 'Expense Deleted']) {
+      assert.ok(auditLogs.some(log => log.action === action), 'missing transactional audit record: ' + action);
+    }
+
+    console.log('Firestore transaction tests passed: booking create/update/delete, duplicate conversion protection, client ledger reconciliation, expense CRUD, audit atomicity, and invalid refund rollback.');
+  } finally {
+    await Promise.all(firebaseApp.getApps().map((app: any) => firebaseApp.deleteApp(app)));
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+}
+
+main().catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});
