@@ -1396,11 +1396,29 @@ export class Database {
         const snap = await transaction.get(ref);
         if (!snap.exists) return false;
         const inquiry = snap.data() as Inquiry;
+        let clientRef: any = null;
+        let clientSnap: any = null;
+        if (inquiry.clientId) {
+          clientRef = firestore.collection('clients').doc(inquiry.clientId);
+          clientSnap = await transaction.get(clientRef);
+          if (!clientSnap.exists) {
+            const error: any = new Error('Associated client record is missing; inquiry deletion was not committed.');
+            error.code = 'RECORD_NOT_FOUND';
+            throw error;
+          }
+        }
         const audit = this.buildAuditLog(
           'Inquiry Deleted', adminUsername, 'inquiry', id,
           'Deleted inquiry ref ' + inquiry.reference
         );
         transaction.delete(ref);
+        if (clientRef && clientSnap) {
+          const client = clientSnap.data() as Client;
+          transaction.update(clientRef, {
+            inquiriesCount: Math.max(0, (client.inquiriesCount || 0) - 1),
+            updatedAt: new Date().toISOString()
+          });
+        }
         transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
         return true;
       });
