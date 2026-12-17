@@ -24,6 +24,17 @@ interface AuthenticatedRequest extends Request {
   adminUser?: AdminUser;
 }
 
+function sendStorageAwareError(res: Response, err: any, fallbackMessage: string): void {
+  if (err?.code === 'STORAGE_UNAVAILABLE') {
+    res.status(503).json({
+      error: 'STORAGE_UNAVAILABLE',
+      message: 'Durable storage is temporarily unavailable. Please try again shortly.'
+    });
+    return;
+  }
+  res.status(500).json({ error: fallbackMessage });
+}
+
 function sendOperationError(res: Response, err: any, fallbackMessage: string): void {
   const code = err?.code;
   if (code === 'STORAGE_UNAVAILABLE') {
@@ -385,23 +396,27 @@ async function startServer() {
       });
     } catch (err: any) {
       console.error('Login error:', err);
-      res.status(500).json({ error: 'Internal server error during login' });
+      sendStorageAwareError(res, err, 'Internal server error during login');
     }
   });
 
   app.post('/api/admin/logout', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
-    const authHeader = req.headers.authorization;
-    let token = '';
-    if (authHeader && authHeader.startsWith('Bearer ')) {
-      token = authHeader.substring(7).trim();
-    } else if (req.headers['x-admin-token']) {
-      token = String(req.headers['x-admin-token']).trim();
-    }
+    try {
+      const authHeader = req.headers.authorization;
+      let token = '';
+      if (authHeader && authHeader.startsWith('Bearer ')) {
+        token = authHeader.substring(7).trim();
+      } else if (req.headers['x-admin-token']) {
+        token = String(req.headers['x-admin-token']).trim();
+      }
 
-    if (token) {
-      await db.deleteSession(token);
+      if (token) {
+        await db.deleteSession(token);
+      }
+      res.json({ success: true, message: 'Logged out successfully' });
+    } catch (err) {
+      sendStorageAwareError(res, err, 'Failed to log out');
     }
-    res.json({ success: true, message: 'Logged out successfully' });
   });
 
   // Revoke all sessions
@@ -419,7 +434,7 @@ async function startServer() {
       });
     } catch (err: any) {
       console.error('Error revoking sessions:', err);
-      res.status(500).json({ error: 'Failed to revoke sessions' });
+      sendStorageAwareError(res, err, 'Failed to revoke sessions');
     }
   });
 
@@ -459,7 +474,7 @@ async function startServer() {
         user: result.user
       });
     } catch (err) {
-      res.status(500).json({ error: 'Failed to update password' });
+      sendStorageAwareError(res, err, 'Failed to update password');
     }
   });
 
