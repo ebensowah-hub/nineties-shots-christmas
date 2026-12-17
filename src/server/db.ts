@@ -1486,11 +1486,6 @@ export class Database {
         const snap = await transaction.get(ref);
         if (!snap.exists) return false;
         const inquiry = snap.data() as Inquiry;
-        if (!booking.clientId) {
-          const error: any = new Error('This legacy booking has no stable client link. Review and explicitly resolve its client association before deleting it; no records were changed.');
-          error.code = 'CLIENT_LINK_REVIEW_REQUIRED';
-          throw error;
-        }
         let clientRef: any = null;
         let clientSnap: any = null;
         if (inquiry.clientId) {
