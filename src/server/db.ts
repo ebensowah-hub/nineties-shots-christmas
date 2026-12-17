@@ -303,7 +303,13 @@ class Database {
 
   private getDB(): any {
     const self = this;
+    const isProduction = process.env.NODE_ENV === 'production';
     const isOnline = self.firestore !== null && self.firestoreAvailable;
+    if (isProduction && !isOnline) {
+      const error: any = new Error('Durable Firestore storage is unavailable; production data operations are disabled.');
+      error.code = 'STORAGE_UNAVAILABLE';
+      throw error;
+    }
 
     return {
       batch: () => {
@@ -361,16 +367,25 @@ class Database {
             }
           },
           commit: async () => {
-            for (const op of operations) {
-              op();
+            if (isProduction && !realBatch) {
+              self.firestoreAvailable = false;
+              const error: any = new Error('Durable Firestore batch is unavailable; no local-only batch was committed.');
+              error.code = 'STORAGE_UNAVAILABLE';
+              throw error;
             }
             if (realBatch) {
               try {
                 await realBatch.commit();
               } catch (err: any) {
-                console.warn('[DB] Firestore batch commit error:', err.message);
                 self.firestoreAvailable = false;
+                const error: any = new Error('Firestore batch commit failed; the operation was not accepted.');
+                error.code = 'STORAGE_UNAVAILABLE';
+                throw error;
               }
+            }
+            // Local-only batch writes are permitted only outside production.
+            if (!isProduction) {
+              for (const op of operations) op();
             }
           }
         };
@@ -418,14 +433,21 @@ class Database {
             get: async () => {
               if (isOnline && realDocRef) {
                 try {
-                  const snap = await realDocRef.get();
-                  return snap;
+                  return await realDocRef.get();
                 } catch (err: any) {
-                  if (self.firestoreAvailable) {
-                    console.warn(`[DB] Firestore doc get error on ${colName}/${id} (${err.message}). Using local store.`);
-                    self.firestoreAvailable = false;
+                  self.firestoreAvailable = false;
+                  if (isProduction) {
+                    const error: any = new Error('Firestore read failed; local fallback is disabled in production.');
+                    error.code = 'STORAGE_UNAVAILABLE';
+                    throw error;
                   }
+                  console.warn(`[DB] Firestore doc get error on ${colName}/${id} (${err.message}). Using local store in non-production mode.`);
                 }
+              }
+              if (isProduction) {
+                const error: any = new Error('Durable Firestore document reference is unavailable.');
+                error.code = 'STORAGE_UNAVAILABLE';
+                throw error;
               }
               if (colName === 'settings') {
                 return {
@@ -445,6 +467,22 @@ class Database {
 
             set: async (data: any) => {
               const cleanData = sanitizeForFirestore(data);
+              if (isProduction) {
+                if (!isOnline || !realDocRef) {
+                  self.firestoreAvailable = false;
+                  const error: any = new Error('Durable Firestore document reference is unavailable; write rejected.');
+                  error.code = 'STORAGE_UNAVAILABLE';
+                  throw error;
+                }
+                try {
+                  await realDocRef.set(cleanData);
+                } catch (err: any) {
+                  self.firestoreAvailable = false;
+                  const error: any = new Error('Firestore write failed; local fallback is disabled in production.');
+                  error.code = 'STORAGE_UNAVAILABLE';
+                  throw error;
+                }
+              }
               if (colName === 'settings') {
                 self.localStore.settings = { ...self.localStore.settings, ...cleanData };
                 self.saveLocalStore();
@@ -454,26 +492,33 @@ class Database {
                 const matchVal = cleanData[lookupKey] || id;
                 const idx = list.findIndex((it: any) => it[lookupKey] === matchVal);
                 const toStore = { ...cleanData, [lookupKey]: matchVal };
-                if (idx >= 0) {
-                  list[idx] = toStore;
-                } else {
-                  list.push(toStore);
-                }
+                if (idx >= 0) list[idx] = toStore;
+                else list.push(toStore);
                 setColList(list);
               }
-
-              if (isOnline && realDocRef) {
-                try {
-                  await realDocRef.set(cleanData);
-                } catch (err: any) {
-                  console.warn(`[DB] Firestore doc set error on ${colName}/${id} (${err.message}).`);
-                  self.firestoreAvailable = false;
-                }
+              if (!isProduction && isOnline && realDocRef) {
+                try { await realDocRef.set(cleanData); }
+                catch (err: any) { self.firestoreAvailable = false; }
               }
             },
 
             update: async (data: any) => {
               const cleanData = sanitizeForFirestore(data);
+              if (isProduction) {
+                if (!isOnline || !realDocRef) {
+                  self.firestoreAvailable = false;
+                  const error: any = new Error('Durable Firestore document reference is unavailable; update rejected.');
+                  error.code = 'STORAGE_UNAVAILABLE';
+                  throw error;
+                }
+                try { await realDocRef.update(cleanData); }
+                catch (err: any) {
+                  self.firestoreAvailable = false;
+                  const error: any = new Error('Firestore update failed; local fallback is disabled in production.');
+                  error.code = 'STORAGE_UNAVAILABLE';
+                  throw error;
+                }
+              }
               if (colName === 'settings') {
                 self.localStore.settings = { ...self.localStore.settings, ...cleanData };
                 self.saveLocalStore();
@@ -486,32 +531,36 @@ class Database {
                   setColList(list);
                 }
               }
-
-              if (isOnline && realDocRef) {
-                try {
-                  await realDocRef.update(cleanData);
-                } catch (err: any) {
-                  console.warn(`[DB] Firestore doc update error on ${colName}/${id} (${err.message}).`);
-                  self.firestoreAvailable = false;
-                }
+              if (!isProduction && isOnline && realDocRef) {
+                try { await realDocRef.update(cleanData); }
+                catch (err: any) { self.firestoreAvailable = false; }
               }
             },
 
             delete: async () => {
+              if (isProduction) {
+                if (!isOnline || !realDocRef) {
+                  self.firestoreAvailable = false;
+                  const error: any = new Error('Durable Firestore document reference is unavailable; delete rejected.');
+                  error.code = 'STORAGE_UNAVAILABLE';
+                  throw error;
+                }
+                try { await realDocRef.delete(); }
+                catch (err: any) {
+                  self.firestoreAvailable = false;
+                  const error: any = new Error('Firestore delete failed; local fallback is disabled in production.');
+                  error.code = 'STORAGE_UNAVAILABLE';
+                  throw error;
+                }
+              }
               if (colName !== 'settings') {
                 const list = getColList();
                 const lookupKey = colName === 'sessions' ? 'token' : 'id';
-                const filtered = list.filter((it: any) => it[lookupKey] !== id);
-                setColList(filtered);
+                setColList(list.filter((it: any) => it[lookupKey] !== id));
               }
-
-              if (isOnline && realDocRef) {
-                try {
-                  await realDocRef.delete();
-                } catch (err: any) {
-                  console.warn(`[DB] Firestore doc delete error on ${colName}/${id} (${err.message}).`);
-                  self.firestoreAvailable = false;
-                }
+              if (!isProduction && isOnline && realDocRef) {
+                try { await realDocRef.delete(); }
+                catch (err: any) { self.firestoreAvailable = false; }
               }
             }
           };
@@ -520,15 +569,21 @@ class Database {
         return {
           get: async () => {
             if (isOnline && realCol) {
-              try {
-                const snap = await realCol.get();
-                return snap;
-              } catch (err: any) {
-                if (self.firestoreAvailable) {
-                  console.warn(`[DB] Firestore query error on ${colName} (${err.message}). Using local store.`);
-                  self.firestoreAvailable = false;
+              try { return await realCol.get(); }
+              catch (err: any) {
+                self.firestoreAvailable = false;
+                if (isProduction) {
+                  const error: any = new Error('Firestore query failed; local fallback is disabled in production.');
+                  error.code = 'STORAGE_UNAVAILABLE';
+                  throw error;
                 }
+                console.warn(`[DB] Firestore query error on ${colName} (${err.message}). Using local store in non-production mode.`);
               }
+            }
+            if (isProduction) {
+              const error: any = new Error('Durable Firestore collection is unavailable.');
+              error.code = 'STORAGE_UNAVAILABLE';
+              throw error;
             }
             const list = getColList();
             return {
@@ -668,6 +723,10 @@ class Database {
       this.firestoreAvailable = false;
     }
 
+    if (process.env.NODE_ENV === 'production' && (!this.firestore || !this.firestoreAvailable)) {
+      throw new Error('Production startup blocked: durable Firestore storage is unavailable. Configure and verify Firebase Admin credentials and IAM before serving traffic.');
+    }
+
     this.initialized = true;
   }
 
@@ -682,7 +741,7 @@ class Database {
         this.firestoreAvailable = false;
       }
     }
-    return this.initialized && this.localStore.portfolio.length > 0;
+    return process.env.NODE_ENV !== 'production' && this.initialized && this.localStore.portfolio.length > 0;
   }
 
   // ==================== AUTH & SESSION MANAGEMENT ====================
@@ -694,14 +753,6 @@ class Database {
     const adminSnaps = await db.collection('adminUsers').get();
     const admins = adminSnaps.docs.map(d => d.data() as StoredAdminUser);
     let admin = admins.find(u => u.username.toLowerCase() === username.trim().toLowerCase());
-
-    // Fallback: If not found by exact match and username is 'admin' or 'nineties' or there is only one admin account
-    if (!admin && admins.length > 0) {
-      const lower = username.trim().toLowerCase();
-      if (lower === 'admin' || lower === 'nineties' || admins.length === 1) {
-        admin = admins[0];
-      }
-    }
 
     if (!admin) {
       return { success: false, error: 'Invalid credentials' };
@@ -860,7 +911,7 @@ class Database {
     const db = this.getDB();
     const adminSnaps = await db.collection('adminUsers').get();
     const admins = adminSnaps.docs.map(d => d.data() as StoredAdminUser);
-    const admin = admins.find(u => u.username.toLowerCase() === adminUsername.toLowerCase()) || admins[0];
+    const admin = admins.find(u => u.username.toLowerCase() === adminUsername.toLowerCase());
     if (!admin) return false;
 
     const newHash = bcrypt.hashSync(newPlain, bcrypt.genSaltSync(10));
