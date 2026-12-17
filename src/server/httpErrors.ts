@@ -22,6 +22,27 @@ export function sendStorageAwareError(res: Response, err: any, fallbackMessage: 
     });
     return;
   }
+  if (err?.code === 'INVALID_FINANCIAL_VALUE') {
+    res.status(400).json({
+      error: 'INVALID_FINANCIAL_VALUE',
+      message: err?.message || 'One or more supplied values are invalid.'
+    });
+    return;
+  }
+  if (err?.code === 'RECORD_NOT_FOUND') {
+    res.status(404).json({
+      error: 'RECORD_NOT_FOUND',
+      message: err?.message || 'The requested record or related record could not be found.'
+    });
+    return;
+  }
+  if (err?.code === 'FINANCIAL_RECORD_LOCKED' || err?.code === 'DUPLICATE_CONVERSION') {
+    res.status(409).json({
+      error: err.code,
+      message: err?.message || 'The requested operation conflicts with existing records.'
+    });
+    return;
+  }
   if (err?.code === 'STORAGE_UNAVAILABLE') {
     res.status(503).json({
       error: 'STORAGE_UNAVAILABLE',
