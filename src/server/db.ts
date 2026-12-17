@@ -2045,8 +2045,26 @@ export class Database {
   }
 
   public async addPortfolioItem(item: Partial<PortfolioItem>, adminUsername: string): Promise<PortfolioItem> {
-    const db = this.getDB();
     const id = `photo_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+    if (isStrictStorageMode()) {
+      return this.runProductionTransaction(async (transaction, firestore) => {
+        const snaps = await transaction.get(firestore.collection('portfolio'));
+        const newItem = {
+          id, title: item.title || 'Untitled Exposure', category: item.category || 'editorial',
+          categoryLabel: item.categoryLabel || 'Editorial', image: item.image || '',
+          thumbnail: item.thumbnail || item.image || '', alt: item.alt || item.title || 'Nineties Shots photograph',
+          location: item.location || '', date: item.date || '2026', description: item.description || '',
+          featured: item.featured ?? true, orientation: item.orientation || 'portrait',
+          aspectRatio: item.aspectRatio || '4/5', cameraSettings: item.cameraSettings || {},
+          isHero: false, isPublished: true, order: snaps.size
+        };
+        const audit = this.buildAuditLog('Portfolio Photo Added', adminUsername, 'portfolio', id, 'Added photograph: ' + newItem.title);
+        transaction.set(firestore.collection('portfolio').doc(id), sanitizeForFirestore(newItem));
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+        return newItem;
+      });
+    }
+    const db = this.getDB();
     const snaps = await db.collection('portfolio').get();
 
     const newItem = {
@@ -2079,6 +2097,18 @@ export class Database {
     updates: Partial<PortfolioItem & { isPublished?: boolean; isHero?: boolean; order?: number }>,
     adminUsername: string
   ): Promise<PortfolioItem | null> {
+    if (isStrictStorageMode()) {
+      return this.runProductionTransaction(async (transaction, firestore) => {
+        const ref = firestore.collection('portfolio').doc(id);
+        const snap = await transaction.get(ref);
+        if (!snap.exists) return null;
+        const item = snap.data() as PortfolioItem;
+        const audit = this.buildAuditLog('Portfolio Photo Updated', adminUsername, 'portfolio', id, 'Updated photograph: ' + item.title);
+        transaction.update(ref, sanitizeForFirestore(updates));
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+        return { ...item, ...updates };
+      });
+    }
     const db = this.getDB();
     const ref = db.collection('portfolio').doc(id);
     const snap = await ref.get();
@@ -2107,6 +2137,28 @@ export class Database {
   }
 
   public async deletePortfolioItem(id: string, adminUsername: string): Promise<boolean> {
+    if (isStrictStorageMode()) {
+      const removed = await this.runProductionTransaction(async (transaction, firestore) => {
+        const ref = firestore.collection('portfolio').doc(id);
+        const snap = await transaction.get(ref);
+        if (!snap.exists) return null;
+        const item = snap.data() as PortfolioItem;
+        const audit = this.buildAuditLog('Portfolio Photo Deleted', adminUsername, 'portfolio', id, 'Deleted photograph: ' + item.title);
+        transaction.delete(ref);
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+        return item;
+      });
+      if (!removed) return false;
+      if (removed.image) {
+        try {
+          const remaining = await this.getPortfolio();
+          if (!remaining.some(p => p.image === removed.image || p.thumbnail === removed.image)) await deleteStorageImage(removed.image);
+        } catch (err: any) {
+          console.warn('[Storage] Delete cleanup notice:', err.message);
+        }
+      }
+      return true;
+    }
     const db = this.getDB();
     const ref = db.collection('portfolio').doc(id);
     const snap = await ref.get();
@@ -2133,6 +2185,33 @@ export class Database {
   }
 
   public async setHeroImage(id: string, adminUsername: string): Promise<boolean> {
+    if (isStrictStorageMode()) {
+      return this.runProductionTransaction(async (transaction, firestore) => {
+        const targetRef = firestore.collection('portfolio').doc(id);
+        const settingsRef = firestore.collection('settings').doc('global');
+        const [targetSnap, currentHeroes, settingsSnap] = await Promise.all([
+          transaction.get(targetRef),
+          transaction.get(firestore.collection('portfolio').where('isHero', '==', true)),
+          transaction.get(settingsRef)
+        ]);
+        if (!targetSnap.exists) return false;
+        if (!settingsSnap.exists) {
+          const error: any = new Error('Settings record does not exist.');
+          error.code = 'RECORD_NOT_FOUND';
+          throw error;
+        }
+        if (currentHeroes.size > 498) throw new Error('Too many existing hero flags to update safely.');
+        const targetItem = targetSnap.data() as PortfolioItem;
+        currentHeroes.docs.forEach((doc: any) => {
+          if (doc.id !== id) transaction.update(doc.ref, { isHero: false });
+        });
+        transaction.update(targetRef, { isHero: true });
+        transaction.update(settingsRef, { heroImage: targetItem.image, heroAlt: targetItem.alt });
+        const audit = this.buildAuditLog('Hero Image Changed', adminUsername, 'settings', id, 'Set homepage hero to: ' + targetItem.title);
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+        return true;
+      });
+    }
     const db = this.getDB();
     const targetRef = db.collection('portfolio').doc(id);
     const targetSnap = await targetRef.get();
@@ -2157,6 +2236,23 @@ export class Database {
   }
 
   public async setPhotographerPortrait(url: string, alt: string, adminUsername: string): Promise<boolean> {
+    if (isStrictStorageMode()) {
+      return this.runProductionTransaction(async (transaction, firestore) => {
+        const settingsRef = firestore.collection('settings').doc('global');
+        const settingsSnap = await transaction.get(settingsRef);
+        if (!settingsSnap.exists) {
+          const error: any = new Error('Settings record does not exist.');
+          error.code = 'RECORD_NOT_FOUND';
+          throw error;
+        }
+        const updates: Record<string, string> = { photographerPortrait: url };
+        if (alt) updates.photographerPortraitAlt = alt;
+        const audit = this.buildAuditLog('Photographer Portrait Changed', adminUsername, 'settings', 'portrait', 'Updated About page portrait photograph');
+        transaction.update(settingsRef, updates);
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+        return true;
+      });
+    }
     const db = this.getDB();
     const settingsRef = db.collection('settings').doc('global');
     const updates: Record<string, string> = { photographerPortrait: url };
@@ -2381,6 +2477,7 @@ export class Database {
       await db.collection('auditLogs').doc(id).set(sanitizeForFirestore(log));
     } catch (err) {
       console.error('[DB] Error writing audit log:', err);
+      if (isStrictStorageMode()) throw err;
     }
   }
 
