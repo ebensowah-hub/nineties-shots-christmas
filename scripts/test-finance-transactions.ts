@@ -422,9 +422,9 @@ async function main() {
     assert.equal(await database.getBookingById(zeroValueDraft.id), null);
 
     // Legacy records without clientId must never be deleted by guessing ownership.
-    const firestore = firestoreModule.getFirestore(firebaseApp.getApps()[0]);
+    const firestoreClient = firestoreModule.getFirestore(firebaseApp.getApps()[0]);
     const legacyBookingId = 'legacy-unlinked-delete-guard';
-    await firestore.collection('bookings').doc(legacyBookingId).set({
+    await firestoreClient.collection('bookings').doc(legacyBookingId).set({
       id: legacyBookingId,
       bookingReference: 'NS-LEGACY',
       serviceId: 'legacy-service',
@@ -450,9 +450,9 @@ async function main() {
       () => database.deleteBooking(legacyBookingId, 'ci-test'),
       (error: any) => error?.code === 'CLIENT_LINK_REVIEW_REQUIRED'
     );
-    assert.equal((await firestore.collection('bookings').doc(legacyBookingId).get()).exists, true,
+    assert.equal((await firestoreClient.collection('bookings').doc(legacyBookingId).get()).exists, true,
       'unlinked legacy booking must remain unchanged pending explicit client review');
-    await firestore.collection('bookings').doc(legacyBookingId).delete();
+    await firestoreClient.collection('bookings').doc(legacyBookingId).delete();
 
     await assert.rejects(
       () => database.createBooking({
