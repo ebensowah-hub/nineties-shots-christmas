@@ -306,7 +306,7 @@ async function main() {
     const updatedPortfolio = await database.updatePortfolioItem(portfolioItem.id, { description: 'Updated atomically', id: 'tampered-id', isHero: false } as any, 'ci-test');
     assert.equal(updatedPortfolio?.description, 'Updated atomically');
     assert.equal(updatedPortfolio?.id, portfolioItem.id, 'portfolio updates must not overwrite immutable record IDs');
-    assert.equal((await database.getPortfolio(true)).find(item => item.id === portfolioItem.id)?.isHero, false, 'hero flags must only change through the dedicated hero operation');
+    assert.equal(((await database.getPortfolio(true)).find(item => item.id === portfolioItem.id) as any)?.isHero, false, 'hero flags must only change through the dedicated hero operation');
     assert.equal(await database.setHeroImage(portfolioItem.id, 'ci-test'), true);
     assert.equal(await database.setPhotographerPortrait('https://example.invalid/portrait.jpg', 'Portrait test', 'ci-test'), true);
     assert.equal(await database.deletePortfolioItem(portfolioItem.id, 'ci-test'), true);
