@@ -2371,15 +2371,19 @@ export class Database {
     updates: Partial<ServiceItem & { isEnabled?: boolean; quoteRangeText?: string }>,
     adminUsername: string
   ): Promise<ServiceItem | null> {
+    const serviceUpdates: Record<string, unknown> = {};
+    for (const key of ['title', 'category', 'tagline', 'description', 'highlights', 'deliverables', 'sampleImage', 'isEnabled', 'quoteRangeText', 'order'] as const) {
+      if (updates[key] !== undefined) serviceUpdates[key] = updates[key];
+    }
     if (isStrictStorageMode()) {
       return this.runProductionTransaction(async (transaction, firestore) => {
         const ref = firestore.collection('services').doc(id);
         const snap = await transaction.get(ref);
         if (!snap.exists) return null;
         const serviceRecord = snap.data() as ServiceItem;
-        const updated = { ...serviceRecord, ...updates };
+        const updated = { ...serviceRecord, ...serviceUpdates };
         const audit = this.buildAuditLog('Service Updated', adminUsername, 'service', id, `Updated service "${serviceRecord.title}"`);
-        transaction.update(ref, sanitizeForFirestore(updates));
+        transaction.update(ref, sanitizeForFirestore(serviceUpdates));
         transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
         return updated;
       });
@@ -2390,8 +2394,8 @@ export class Database {
     const snap = await ref.get();
     if (!snap.exists) return null;
     const srv = snap.data() as ServiceItem;
-    await ref.update(sanitizeForFirestore(updates));
-    const updated = { ...srv, ...updates };
+    await ref.update(sanitizeForFirestore(serviceUpdates));
+    const updated = { ...srv, ...serviceUpdates };
     await this.addAuditLog('Service Updated', adminUsername, 'service', id, `Updated service "${srv.title}"`);
     return updated;
   }
@@ -2433,6 +2437,10 @@ export class Database {
   }
 
   public async updateSettings(updates: Partial<DatabaseSchema['settings']>, adminUsername: string): Promise<DatabaseSchema['settings']> {
+    const settingsUpdates: Record<string, unknown> = {};
+    for (const key of ['brandName', 'tagline', 'phone', 'whatsappNumber', 'whatsappDefaultMessage', 'email', 'location', 'availabilityNotice', 'heroImage', 'heroAlt', 'photographerPortrait', 'photographerPortraitAlt', 'socials'] as const) {
+      if (updates[key] !== undefined) settingsUpdates[key] = updates[key];
+    }
     if (isStrictStorageMode()) {
       return this.runProductionTransaction(async (transaction, firestore) => {
         const ref = firestore.collection('settings').doc('global');
@@ -2443,9 +2451,9 @@ export class Database {
           throw error;
         }
         const audit = this.buildAuditLog('Settings Updated', adminUsername, 'settings', 'global', 'Updated contact, socials, or brand settings');
-        transaction.update(ref, sanitizeForFirestore(updates));
+        transaction.update(ref, sanitizeForFirestore(settingsUpdates));
         transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
-        return { ...(snap.data() as DatabaseSchema['settings']), ...updates };
+        return { ...(snap.data() as DatabaseSchema['settings']), ...settingsUpdates };
       });
     }
 
