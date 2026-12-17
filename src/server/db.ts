@@ -2080,8 +2080,16 @@ export class Database {
     let paidRevenue = 0;
 
     for (const b of bookings) {
-      totalRevenue += Number(b.quoteAmount || 0);
-      paidRevenue += Number(b.totalPaid || 0);
+      const paid = Number.isFinite(Number(b.totalPaid)) ? Math.max(0, Number(b.totalPaid)) : 0;
+      paidRevenue += paid;
+
+      // Cancelled bookings do not create outstanding receivables. Any payment
+      // retained after cancellation remains recognized as collected revenue.
+      if (b.bookingStatus === 'Cancelled') {
+        totalRevenue += paid;
+      } else {
+        totalRevenue += Number.isFinite(Number(b.quoteAmount)) ? Math.max(0, Number(b.quoteAmount)) : 0;
+      }
     }
 
     const outstandingRevenue = Math.max(0, totalRevenue - paidRevenue);
