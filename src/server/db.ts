@@ -716,6 +716,19 @@ class Database {
           if (isStrictStorageMode() && (!configuredInitialPassword || configuredInitialPassword.length < 8)) {
             throw new Error('Production administrator provisioning requires ADMIN_INITIAL_PASSWORD or ADMIN_RESET_PASSWORD (minimum 8 characters) in the hosting secret store.');
           }
+          if (isStrictStorageMode()) {
+            const passwordHash = bcrypt.hashSync(configuredInitialPassword!, bcrypt.genSaltSync(10));
+            this.localStore.adminUsers = [{
+              id: 'admin_1',
+              username: envAdminUsername,
+              name: 'Nineties Shots Admin',
+              role: 'owner',
+              passwordHash,
+              mustChangePassword: true,
+              createdAt: new Date().toISOString()
+            }];
+            this.saveLocalStore();
+          }
           console.log('[DB] Seeding administrator account into Firestore...');
           for (const a of this.localStore.adminUsers) {
             await adminCol.doc(a.id).set(sanitizeForFirestore(a));
