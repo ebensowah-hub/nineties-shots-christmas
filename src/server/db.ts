@@ -283,7 +283,7 @@ export class Database {
       throw new Error('Production transaction helper cannot be used outside strict storage mode.');
     }
     if (!this.firestore || !this.firestoreAvailable) {
-      const unavailable: any = new Error('Durable Firestore storage is unavailable; financial operation was not committed.');
+      const unavailable: any = new Error('Durable Firestore storage is unavailable; database operation was not committed.');
       unavailable.code = 'STORAGE_UNAVAILABLE';
       throw unavailable;
     }
@@ -293,7 +293,7 @@ export class Database {
       if (['INVALID_FINANCIAL_VALUE', 'DUPLICATE_CONVERSION', 'RECORD_NOT_FOUND', 'FINANCIAL_RECORD_LOCKED'].includes(err?.code)) {
         throw err;
       }
-      const unavailable: any = new Error('Firestore transaction failed; the financial operation was not committed.');
+      const unavailable: any = new Error('Firestore transaction failed; the database operation was not committed.');
       unavailable.code = 'STORAGE_UNAVAILABLE';
       throw unavailable;
     }
@@ -2097,6 +2097,10 @@ export class Database {
     updates: Partial<PortfolioItem & { isPublished?: boolean; isHero?: boolean; order?: number }>,
     adminUsername: string
   ): Promise<PortfolioItem | null> {
+    const portfolioUpdates: Record<string, unknown> = {};
+    for (const key of ['title', 'category', 'categoryLabel', 'image', 'thumbnail', 'alt', 'location', 'date', 'description', 'featured', 'orientation', 'aspectRatio', 'cameraSettings', 'isPublished', 'order'] as const) {
+      if (updates[key] !== undefined) portfolioUpdates[key] = updates[key];
+    }
     if (isStrictStorageMode()) {
       return this.runProductionTransaction(async (transaction, firestore) => {
         const ref = firestore.collection('portfolio').doc(id);
@@ -2104,9 +2108,9 @@ export class Database {
         if (!snap.exists) return null;
         const item = snap.data() as PortfolioItem;
         const audit = this.buildAuditLog('Portfolio Photo Updated', adminUsername, 'portfolio', id, 'Updated photograph: ' + item.title);
-        transaction.update(ref, sanitizeForFirestore(updates));
+        transaction.update(ref, sanitizeForFirestore(portfolioUpdates));
         transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
-        return { ...item, ...updates };
+        return { ...item, ...portfolioUpdates };
       });
     }
     const db = this.getDB();
@@ -2115,8 +2119,8 @@ export class Database {
     if (!snap.exists) return null;
 
     const item = snap.data() as PortfolioItem;
-    await ref.update(sanitizeForFirestore(updates));
-    const updated = { ...item, ...updates };
+    await ref.update(sanitizeForFirestore(portfolioUpdates));
+    const updated = { ...item, ...portfolioUpdates };
 
     await this.addAuditLog('Portfolio Photo Updated', adminUsername, 'portfolio', id, `Updated photograph "${item.title}"`);
 
