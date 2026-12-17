@@ -254,7 +254,7 @@ async function runPreflight() {
       DATA_DIR_PATH: strictProbeDir
     }
   });
-  const strictProbeResult = await new Promise<number | 'timeout' | 'error>((resolve) => {
+  const strictProbeResult = await new Promise<number | "timeout" | "error">((resolve) => {
     const timeout = setTimeout(() => {
       strictProbe.kill('SIGTERM');
       resolve('timeout');
