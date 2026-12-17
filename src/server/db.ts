@@ -80,6 +80,11 @@ export interface DatabaseSchema {
   conversionHistory: CurrencyConversionRecord[];
 }
 
+function isStrictStorageMode(): boolean {
+  return process.env.NODE_ENV === 'production' ||
+    (process.env.NODE_ENV === 'test' && process.env.FORCE_PRODUCTION_STORAGE_GUARD_TEST === 'true');
+}
+
 function sanitizeForFirestore<T extends Record<string, any>>(obj: T): T {
   const result: any = {};
   for (const [key, value] of Object.entries(obj)) {
@@ -262,6 +267,11 @@ class Database {
 
   private setupFirebase(): void {
     try {
+      if (process.env.NODE_ENV === 'test' && process.env.DISABLE_FIRESTORE_FOR_TESTS === 'true') {
+        this.firestore = null;
+        this.firestoreAvailable = false;
+        return;
+      }
       let projectId = process.env.FIREBASE_PROJECT_ID || process.env.GCP_PROJECT;
       let databaseId = process.env.FIRESTORE_DATABASE_ID || '(default)';
 
@@ -323,7 +333,7 @@ class Database {
 
   private getDB(): any {
     const self = this;
-    const isProduction = process.env.NODE_ENV === 'production';
+    const isProduction = isStrictStorageMode();
     const isOnline = self.firestore !== null && self.firestoreAvailable;
     if (isProduction && !isOnline) {
       const error: any = new Error('Durable Firestore storage is unavailable; production data operations are disabled.');
@@ -703,7 +713,7 @@ class Database {
         const adminCol = realDb.collection('adminUsers');
         const adminSnaps = await adminCol.get();
         if (adminSnaps.empty) {
-          if (process.env.NODE_ENV === 'production' && (!configuredInitialPassword || configuredInitialPassword.length < 8)) {
+          if (isStrictStorageMode() && (!configuredInitialPassword || configuredInitialPassword.length < 8)) {
             throw new Error('Production administrator provisioning requires ADMIN_INITIAL_PASSWORD or ADMIN_RESET_PASSWORD (minimum 8 characters) in the hosting secret store.');
           }
           console.log('[DB] Seeding administrator account into Firestore...');
@@ -761,14 +771,14 @@ class Database {
       } catch (err: any) {
         this.firestoreAvailable = false;
         console.error(`[DB] Firestore initialization or seeding failed: ${err.message}`);
-        if (process.env.NODE_ENV === 'production') throw err;
+        if (isStrictStorageMode()) throw err;
         console.warn('[DB] Local-store fallback is restricted to non-production environments.');
       }
     } else {
       this.firestoreAvailable = false;
     }
 
-    if (process.env.NODE_ENV === 'production' && (!this.firestore || !this.firestoreAvailable)) {
+    if (isStrictStorageMode() && (!this.firestore || !this.firestoreAvailable)) {
       throw new Error('Production startup blocked: durable Firestore storage is unavailable. Configure and verify Firebase Admin credentials and IAM before serving traffic.');
     }
 
@@ -786,7 +796,7 @@ class Database {
         this.firestoreAvailable = false;
       }
     }
-    return process.env.NODE_ENV !== 'production' && this.initialized && this.localStore.portfolio.length > 0;
+    return !isStrictStorageMode() && this.initialized && this.localStore.portfolio.length > 0;
   }
 
   // ==================== AUTH & SESSION MANAGEMENT ====================
@@ -861,7 +871,7 @@ class Database {
       };
     } catch (err) {
       console.error('[DB] Error validating session:', err);
-      if (process.env.NODE_ENV === 'production') throw err;
+      if (isStrictStorageMode()) throw err;
       return null;
     }
   }
@@ -873,7 +883,7 @@ class Database {
       await db.collection('sessions').doc(token).delete();
     } catch (err) {
       console.error('[DB] Error deleting session:', err);
-      if (process.env.NODE_ENV === 'production') throw err;
+      if (isStrictStorageMode()) throw err;
     }
   }
 
