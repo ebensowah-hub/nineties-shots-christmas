@@ -819,14 +819,22 @@ export class Database {
           const existingAdmin = target.data() as StoredAdminUser;
           if (!bcrypt.compareSync(envResetPassword, existingAdmin.passwordHash)) {
             const passwordHash = bcrypt.hashSync(envResetPassword, bcrypt.genSaltSync(10));
-            await target.ref.update({ passwordHash, mustChangePassword: true });
-            const sessions = await realDb.collection('sessions').get();
-            const userSessions = sessions.docs.filter((doc) => doc.data().userId === existingAdmin.id);
-            if (userSessions.length > 0) {
-              const batch = realDb.batch();
-              userSessions.forEach((doc) => batch.delete(doc.ref));
-              await batch.commit();
-            }
+            await realDb.runTransaction(async (transaction) => {
+              const latestAdminSnap = await transaction.get(target.ref);
+              if (!latestAdminSnap.exists) {
+                throw new Error('Configured administrator disappeared during password reset.');
+              }
+              const sessions = await transaction.get(realDb.collection('sessions'));
+              const audit = this.buildAuditLog(
+                'Admin Password Reset', existingAdmin.username, 'auth', existingAdmin.id,
+                'Configured startup password reset applied; existing administrator sessions invalidated'
+              );
+              transaction.update(target.ref, { passwordHash, mustChangePassword: true });
+              sessions.docs
+                .filter((doc) => doc.data().userId === existingAdmin.id)
+                .forEach((doc) => transaction.delete(doc.ref));
+              transaction.set(realDb.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+            });
             console.log('[DB] Configured administrator password reset applied; existing sessions invalidated.');
           }
         }
