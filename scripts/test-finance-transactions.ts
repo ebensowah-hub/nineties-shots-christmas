@@ -75,6 +75,15 @@ async function main() {
     assert.equal(clientsAfterCreate[0].bookingsCount, 1);
     assert.equal(clientsAfterCreate[0].totalRevenue, 30);
 
+    const editedClient = await database.updateClient(clientsAfterCreate[0].id, {
+      notes: 'Profile reviewed',
+      totalRevenue: 999999,
+      bookingsCount: 999
+    } as any, 'ci-test');
+    assert.equal(editedClient?.notes, 'Profile reviewed');
+    assert.equal(editedClient?.totalRevenue, 30, 'profile edits must not overwrite the financial ledger');
+    assert.equal(editedClient?.bookingsCount, 1, 'profile edits must not overwrite booking counts');
+
     await assert.rejects(
       () => database.createBooking({
         inquiryId: inquiry.id,
@@ -238,7 +247,7 @@ async function main() {
     assert.equal(await database.getInquiryById(inquiryForAudit.id), null);
 
     const auditLogs = await database.getAuditLogs();
-    for (const action of ['Booking Created', 'Booking Updated', 'Booking Deleted', 'Expense Created', 'Expense Updated', 'Expense Deleted', 'Inquiry Updated', 'Inquiry Deleted']) {
+    for (const action of ['Booking Created', 'Booking Updated', 'Booking Deleted', 'Expense Created', 'Expense Updated', 'Expense Deleted', 'Inquiry Updated', 'Inquiry Deleted', 'Client Profile Updated']) {
       assert.ok(auditLogs.some(log => log.action === action), 'missing transactional audit record: ' + action);
     }
 
