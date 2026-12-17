@@ -102,6 +102,7 @@ async function runPreflight() {
       PORT: String(TEST_PORT),
       NODE_ENV: 'test',
       SERVE_BUILT_FRONTEND: 'true',
+      DISABLE_FIRESTORE_FOR_TESTS: 'true',
       DATA_DIR_PATH: testDataDir
     }
   });
@@ -250,7 +251,9 @@ async function runPreflight() {
       PATH: process.env.PATH || '',
       HOME: process.env.HOME || '',
       PORT: '4193',
-      NODE_ENV: 'production',
+      NODE_ENV: 'test',
+      FORCE_PRODUCTION_STORAGE_GUARD_TEST: 'true',
+      DISABLE_FIRESTORE_FOR_TESTS: 'true',
       DATA_DIR_PATH: strictProbeDir
     }
   });
