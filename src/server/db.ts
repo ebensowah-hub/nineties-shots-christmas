@@ -2122,6 +2122,7 @@ export class Database {
 
     let totalRevenue = 0;
     let paidRevenue = 0;
+    let outstandingRevenue = 0;
 
     for (const b of bookings) {
       const paid = Number.isFinite(Number(b.totalPaid)) ? Math.max(0, Number(b.totalPaid)) : 0;
@@ -2132,11 +2133,13 @@ export class Database {
       if (b.bookingStatus === 'Cancelled') {
         totalRevenue += paid;
       } else {
-        totalRevenue += Number.isFinite(Number(b.quoteAmount)) ? Math.max(0, Number(b.quoteAmount)) : 0;
+        const quote = Number.isFinite(Number(b.quoteAmount)) ? Math.max(0, Number(b.quoteAmount)) : 0;
+        totalRevenue += quote;
+        // Calculate receivables per booking. Aggregate subtraction would let
+        // one customer's overpayment incorrectly offset another customer's debt.
+        outstandingRevenue += Math.max(0, quote - paid);
       }
     }
-
-    const outstandingRevenue = Math.max(0, totalRevenue - paidRevenue);
     const totalClients = clients.length;
     const publishedPortfolioCount = portfolio.filter(p => p.isPublished !== false).length;
 
