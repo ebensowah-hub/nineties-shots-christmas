@@ -34,7 +34,7 @@ Never put real secrets in this file, source control, client-side `VITE_*` variab
 
 ## Production safeguards
 
-- Keep the service at one instance until login rate limiting is moved from process memory to a shared store. The current IP/account attempt counters are process-local and do not coordinate across horizontally scaled instances.
+- Keep the service at one instance until login, inquiry, and analytics rate limiting are moved from process memory to a shared store. All current counters are process-local and do not coordinate across horizontally scaled instances. Public inquiry submissions are limited to 5 per IP per 15 minutes; analytics events are limited to 60 per IP per minute.
 - Do not set `DISABLE_FIRESTORE_FOR_TESTS` or `FORCE_PRODUCTION_STORAGE_GUARD_TEST` in production.
 - Do not rely on `DB_FILE_PATH` or local JSON as a production persistence fallback.
 - Configure the exact frontend origin(s) in `CORS_ORIGINS`; browser preflight requests from unlisted origins are rejected.
