@@ -214,7 +214,7 @@ function getDefaultSettings(): DatabaseSchema['settings'] {
   };
 }
 
-class Database {
+export class Database {
   private firestore: Firestore | null = null;
   private app: adminApp.App | null = null;
   private initialized: boolean = false;
