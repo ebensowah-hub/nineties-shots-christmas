@@ -275,14 +275,22 @@ async function main() {
     assert.equal(passwordChange.success, true);
     assert.equal(await database.validateSession(auth.token!), null, 'password change must revoke prior sessions');
     assert.ok(await database.validateSession(passwordChange.newToken!), 'password change must issue a replacement session');
-    await database.deleteSession(passwordChange.newToken!);
+
+    const revokedCount = await database.revokeAllSessions(auth.user!.id, 'ci-test');
+    assert.equal(revokedCount, 1, 'revoke-all must remove every active session for the administrator');
+    assert.equal(await database.validateSession(passwordChange.newToken!), null);
+
+    assert.equal(await database.resetAdminPassword('LocalEmulatorReset2026!', 'admin'), true);
+    const resetAuth = await database.authenticateAdmin('admin', 'LocalEmulatorReset2026!');
+    assert.equal(resetAuth.success, true, 'CLI password reset must update the configured administrator');
+    await database.deleteSession(resetAuth.token!);
 
     const auditLogs = await database.getAuditLogs();
-    for (const action of ['Booking Created', 'Booking Updated', 'Booking Deleted', 'Expense Created', 'Expense Updated', 'Expense Deleted', 'Inquiry Status Changed', 'Inquiry Deleted', 'Client Profile Updated', 'Password Changed']) {
+    for (const action of ['Booking Created', 'Booking Updated', 'Booking Deleted', 'Expense Created', 'Expense Updated', 'Expense Deleted', 'Inquiry Status Changed', 'Inquiry Deleted', 'Client Profile Updated', 'Password Changed', 'Revoke All Sessions', 'Admin Password Reset']) {
       assert.ok(auditLogs.some(log => log.action === action), 'missing transactional audit record: ' + action);
     }
 
-    console.log('Firestore transaction tests passed: booking create/update/delete, duplicate conversion protection, client ledger reconciliation, expense CRUD, inquiry update/delete atomicity, atomic password/session rotation, audit atomicity, and invalid refund rollback.');
+    console.log('Firestore transaction tests passed: booking create/update/delete, duplicate conversion protection, client ledger reconciliation, expense CRUD, inquiry update/delete atomicity, atomic password/session rotation and revocation, audit atomicity, and invalid refund rollback.');
   } finally {
     await Promise.all(firebaseApp.getApps().map((app: any) => firebaseApp.deleteApp(app)));
     fs.rmSync(tempDir, { recursive: true, force: true });
