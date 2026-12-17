@@ -1215,20 +1215,26 @@ class Database {
     );
 
     const bookingRef = generateReference('NS');
-    const quote = Math.max(0, Math.round(Number(data.quoteAmount || 0) * 100) / 100);
-    const deposit = Math.max(0, Math.round(Number(data.depositAmount || 0) * 100) / 100);
-    const additional = Math.max(0, Math.round(Number(data.additionalPayment || 0) * 100) / 100);
-    const finalP = Math.max(0, Math.round(Number(data.finalPayment || 0) * 100) / 100);
-    const refund = Math.max(0, Math.round(Number(data.refundAmount || 0) * 100) / 100);
-    const totalPaid = Math.max(0, (deposit + additional + finalP) - refund);
-
-    let paymentStatus: PaymentStatus = 'Not Set';
-    if (quote > 0) {
-      if (refund > 0 && totalPaid === 0) paymentStatus = 'Refunded';
-      else if (totalPaid >= quote) paymentStatus = 'Paid';
-      else if (totalPaid > 0) paymentStatus = totalPaid === deposit ? 'Deposit Paid' : 'Partially Paid';
-      else paymentStatus = 'Unpaid';
+    const quote = roundNonNegativeMoney(data.quoteAmount, 'Quote amount');
+    const deposit = roundNonNegativeMoney(data.depositAmount, 'Deposit amount');
+    const additional = roundNonNegativeMoney(data.additionalPayment, 'Additional payment');
+    const finalP = roundNonNegativeMoney(data.finalPayment, 'Final payment');
+    const refund = roundNonNegativeMoney(data.refundAmount, 'Refund amount');
+    const collected = Math.round((deposit + additional + finalP + Number.EPSILON) * 100) / 100;
+    if (refund > collected) {
+      const error: any = new Error('Refund amount cannot exceed the total amount collected.');
+      error.code = 'INVALID_FINANCIAL_VALUE';
+      throw error;
     }
+    const totalPaid = Math.max(0, Math.round((collected - refund + Number.EPSILON) * 100) / 100);
+    const paymentStatus: PaymentStatus = derivePaymentStatus(quote, collected, refund);
+    const allowedBookingStatuses: BookingStatus[] = ['Inquiry', 'Quoted', 'Awaiting Deposit', 'Confirmed', 'In Progress', 'Completed', 'Cancelled'];
+    if (data.bookingStatus && !allowedBookingStatuses.includes(data.bookingStatus)) {
+      const error: any = new Error('Invalid booking status.');
+      error.code = 'INVALID_FINANCIAL_VALUE';
+      throw error;
+    }
+    const bookingStatus: BookingStatus = data.bookingStatus || 'Confirmed';
 
     const booking: Booking = {
       id: `bk_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
@@ -1254,13 +1260,65 @@ class Database {
       refundAmount: refund,
       totalPaid,
       flaggedOverpayment: quote > 0 && totalPaid > quote,
-      paymentStatus: data.paymentStatus || paymentStatus,
-      bookingStatus: data.bookingStatus || 'Confirmed',
+      paymentStatus,
+      bookingStatus,
       notes: data.notes || '',
       inquiryId: data.inquiryId || null,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString()
     };
+
+    if (isStrictStorageMode()) {
+      return this.runProductionTransaction(async (transaction, firestore) => {
+        const clientRef = firestore.collection('clients').doc(client.id);
+        const clientSnap = await transaction.get(clientRef);
+        if (!clientSnap.exists) {
+          const error: any = new Error('Associated client record is missing; booking was not committed.');
+          error.code = 'RECORD_NOT_FOUND';
+          throw error;
+        }
+
+        let inquiryRef: any = null;
+        let inquirySnap: any = null;
+        if (data.inquiryId) {
+          inquiryRef = firestore.collection('inquiries').doc(data.inquiryId);
+          inquirySnap = await transaction.get(inquiryRef);
+          if (!inquirySnap.exists) {
+            const error: any = new Error('Source inquiry no longer exists; booking was not committed.');
+            error.code = 'RECORD_NOT_FOUND';
+            throw error;
+          }
+          const sourceInquiry = inquirySnap.data() as Inquiry;
+          if (sourceInquiry.convertedBookingId) {
+            const error: any = new Error('This inquiry has already been converted into a booking.');
+            error.code = 'DUPLICATE_CONVERSION';
+            throw error;
+          }
+        }
+
+        const currentClient = clientSnap.data() as Client;
+        const now = new Date().toISOString();
+        const audit = this.buildAuditLog(
+          'Booking Created', adminUsername, 'booking', booking.id,
+          'Created booking ' + bookingRef + ' for ' + booking.clientName
+        );
+        transaction.set(firestore.collection('bookings').doc(booking.id), sanitizeForFirestore(booking));
+        transaction.update(clientRef, {
+          bookingsCount: (currentClient.bookingsCount || 0) + 1,
+          completedShootsCount: (currentClient.completedShootsCount || 0) + (booking.bookingStatus === 'Completed' ? 1 : 0),
+          totalRevenue: Math.round(((currentClient.totalRevenue || 0) + totalPaid + Number.EPSILON) * 100) / 100,
+          updatedAt: now
+        });
+        if (inquiryRef) {
+          transaction.update(inquiryRef, {
+            status: 'Confirmed',
+            convertedBookingId: booking.id
+          });
+        }
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+        return booking;
+      });
+    }
 
     await db.collection('bookings').doc(booking.id).set(sanitizeForFirestore(booking));
 
