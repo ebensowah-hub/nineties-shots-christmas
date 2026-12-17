@@ -304,9 +304,9 @@ export class Database {
   private async runProductionTransaction<T>(
     operation: (transaction: any, firestore: Firestore) => Promise<T>
   ): Promise<T> {
-    if (!isStrictStorageMode()) {
-      throw new Error('Production transaction helper cannot be used outside strict storage mode.');
-    }
+    // Any inquiry-to-booking conversion must be atomic, including preview and
+    // development environments. If Firestore is unavailable, fail closed rather
+    // than creating a booking without safely claiming its source inquiry.
     if (!this.firestore || !this.firestoreAvailable) {
       const unavailable: any = new Error('Durable Firestore storage is unavailable; database operation was not committed.');
       unavailable.code = 'STORAGE_UNAVAILABLE';
@@ -1075,7 +1075,7 @@ export class Database {
   }
 
   public async revokeAllSessions(userId: string, adminUsername: string = 'admin'): Promise<number> {
-    if (isStrictStorageMode()) {
+    if (isStrictStorageMode() || data.inquiryId) {
       return this.runProductionTransaction(async (transaction, firestore) => {
         const sessionsSnap = await transaction.get(firestore.collection('sessions'));
         const userSessions = sessionsSnap.docs.filter((doc: any) => (doc.data() as Session).userId === userId);
