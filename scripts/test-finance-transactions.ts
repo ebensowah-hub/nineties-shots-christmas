@@ -295,6 +295,18 @@ async function main() {
       bookingStatus: 'Cancelled'
     }, 'ci-test');
     await database.createBooking({
+      clientName: 'Cancelled Refunded Client',
+      clientEmail: 'cancelled-refunded@example.invalid',
+      clientPhone: '+233200000006',
+      serviceTitle: 'Cancelled booking with partial refund',
+      date: '2026-12-26',
+      quoteAmount: 100,
+      depositAmount: 20,
+      refundAmount: 5,
+      bookingStatus: 'Cancelled'
+    }, 'ci-test');
+
+    await database.createBooking({
       clientName: 'Unpaid Receivable Client',
       clientEmail: 'unpaid-receivable@example.invalid',
       clientPhone: '+233200000004',
@@ -315,9 +327,18 @@ async function main() {
     }, 'ci-test');
 
     const dashboardStats = await database.getDashboardStats();
-    assert.equal(dashboardStats.totalRevenue, 320, 'active quotes and retained cancelled deposits contribute to total revenue');
-    assert.equal(dashboardStats.paidRevenue, 230);
+    assert.equal(dashboardStats.totalRevenue, 335, 'active quotes and net retained cancelled payments contribute to total revenue');
+    assert.equal(dashboardStats.paidRevenue, 245, 'paid revenue is net of refunds, including cancelled bookings');
     assert.equal(dashboardStats.outstandingRevenue, 140, 'receivables are summed per booking; cancelled unpaid quotes and overpayments do not distort them');
+
+    const financeOverview = await database.getFinanceOverview('all');
+    assert.equal(financeOverview.totalRevenue, 245, 'finance overview must recognize net retained payments across active and cancelled bookings');
+    assert.equal(financeOverview.outstandingPayments, 140, 'finance overview must exclude cancelled receivables and isolate per-booking balances');
+    assert.equal(financeOverview.paidBookingsCount, 2, 'cancelled bookings must not inflate active paid-booking counts');
+    assert.equal(financeOverview.totalBookingsCount, 3, 'cancelled bookings must not inflate active booking counts');
+    assert.equal(financeOverview.depositRevenue, 240, 'deposit reporting must retain gross deposits separately from refunds');
+    assert.equal(financeOverview.additionalPaymentRevenue, 10);
+    assert.equal(financeOverview.refundedTotal, 5, 'refund reporting must include refunds on cancelled bookings');
 
     await assert.rejects(
       () => database.updateBooking(booking.id, { refundAmount: 1000 }, 'ci-test'),
@@ -373,6 +394,29 @@ async function main() {
     assert.equal(clientsAfterDelete[0].bookingsCount, 1);
     assert.equal(clientsAfterDelete[0].completedShootsCount, 1);
     assert.equal(clientsAfterDelete[0].totalRevenue, 60);
+
+    // Concurrent updates to separate payment fields must not overwrite each
+    // other or drift the associated client's financial aggregate.
+    const concurrentBooking = await database.createBooking({
+      clientName: 'Concurrent Ledger Client',
+      clientEmail: 'concurrent-ledger@example.invalid',
+      clientPhone: '+233200000099',
+      serviceTitle: 'Concurrent transaction test',
+      date: '2026-12-29',
+      quoteAmount: 200,
+      bookingStatus: 'Confirmed'
+    }, 'ci-test');
+    const concurrentResults = await Promise.all([
+      database.updateBooking(concurrentBooking.id, { additionalPayment: 10 }, 'ci-test'),
+      database.updateBooking(concurrentBooking.id, { finalPayment: 5 }, 'ci-test')
+    ]);
+    assert.ok(concurrentResults.every(Boolean), 'both concurrent booking updates must commit');
+    const concurrentFinal = await database.getBookingById(concurrentBooking.id);
+    assert.equal(concurrentFinal?.additionalPayment, 10, 'first concurrent payment field must be preserved');
+    assert.equal(concurrentFinal?.finalPayment, 5, 'second concurrent payment field must be preserved');
+    assert.equal(concurrentFinal?.totalPaid, 15, 'concurrent updates must recalculate the combined payment total');
+    const concurrentClient = await database.getClients('concurrent-ledger@example.invalid');
+    assert.equal(concurrentClient[0].totalRevenue, 15, 'client revenue must reconcile after concurrent booking updates');
 
     const inquiryForAudit = await database.createInquiry({
       fullName: 'Inquiry Atomicity Test',
