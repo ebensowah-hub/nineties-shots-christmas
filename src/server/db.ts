@@ -2238,6 +2238,20 @@ class Database {
   }
 
   public async deleteExpense(id: string, adminUsername: string): Promise<boolean> {
+    if (isStrictStorageMode()) {
+      return this.runProductionTransaction(async (transaction, firestore) => {
+        const ref = firestore.collection('expenses').doc(id);
+        const snap = await transaction.get(ref);
+        if (!snap.exists) return false;
+        const removed = snap.data() as Expense;
+        const audit = this.buildAuditLog('Expense Deleted', adminUsername, 'expense', id,
+          'Deleted expense of GH₵' + Number(removed.amount || 0).toFixed(2) + ' (' + removed.category + ': ' + removed.description + ')');
+        transaction.delete(ref);
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+        return true;
+      });
+    }
+
     const db = this.getDB();
     const ref = db.collection('expenses').doc(id);
     const snap = await ref.get();
