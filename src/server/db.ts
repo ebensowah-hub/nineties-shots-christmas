@@ -729,6 +729,14 @@ export class Database {
     // Load any existing local store state
     this.loadLocalStore();
 
+    // Remove legacy sessions that stored bearer tokens in plaintext. Their tokens
+    // are no longer accepted because validation now looks up SHA-256 document IDs.
+    const legacyLocalSessions = this.localStore.sessions.filter((session: any) => Boolean(session?.token));
+    if (legacyLocalSessions.length > 0) {
+      this.localStore.sessions = this.localStore.sessions.filter((session: any) => !session?.token);
+      this.saveLocalStore();
+    }
+
     // Verify admin accounts in local store
     const envResetPassword = process.env.ADMIN_RESET_PASSWORD?.trim();
     const envInitialPassword = process.env.ADMIN_INITIAL_PASSWORD?.trim();
@@ -883,6 +891,17 @@ export class Database {
             const docRef = servicesCol.doc(service.id);
             batch.set(docRef, sanitizeForFirestore(service));
           });
+          await batch.commit();
+        }
+
+        // Remove legacy Firestore session documents containing plaintext bearer tokens.
+        // Chunk deletes below Firestore's 500-write batch ceiling; hashed sessions are untouched.
+        const sessionsCollection = realDb.collection('sessions');
+        const legacySessionDocs = (await sessionsCollection.get()).docs
+          .filter((doc: any) => Object.prototype.hasOwnProperty.call(doc.data() || {}, 'token'));
+        for (let offset = 0; offset < legacySessionDocs.length; offset += 400) {
+          const batch = realDb.batch();
+          legacySessionDocs.slice(offset, offset + 400).forEach((doc: any) => batch.delete(doc.ref));
           await batch.commit();
         }
 
