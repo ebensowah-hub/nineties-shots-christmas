@@ -1,8 +1,18 @@
 node_modules
 dist
+server-dist
 .git
 .gitignore
 *.log
 .DS_Store
 uploads
 data
+
+# Keep local credentials and private keys out of Docker build contexts.
+.env
+.env.*
+!.env.example
+*service-account*.json
+*serviceaccount*.json
+*.pem
+*.key
