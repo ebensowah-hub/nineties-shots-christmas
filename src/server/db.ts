@@ -278,7 +278,6 @@ class Database {
       if (['INVALID_FINANCIAL_VALUE', 'DUPLICATE_CONVERSION', 'RECORD_NOT_FOUND'].includes(err?.code)) {
         throw err;
       }
-      this.firestoreAvailable = false;
       const unavailable: any = new Error('Firestore transaction failed; the financial operation was not committed.');
       unavailable.code = 'STORAGE_UNAVAILABLE';
       throw unavailable;
@@ -1313,7 +1312,10 @@ class Database {
             throw error;
           }
           const sourceInquiry = inquirySnap.data() as Inquiry;
-          if (sourceInquiry.convertedBookingId) {
+          const existingConversions = await transaction.get(
+            firestore.collection('bookings').where('inquiryId', '==', data.inquiryId)
+          );
+          if (sourceInquiry.convertedBookingId || !existingConversions.empty) {
             const error: any = new Error('This inquiry has already been converted into a booking.');
             error.code = 'DUPLICATE_CONVERSION';
             throw error;
