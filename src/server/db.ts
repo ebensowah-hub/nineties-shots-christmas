@@ -2150,7 +2150,7 @@ export class Database {
           portfolioSnap = await transaction.get(firestore.collection('portfolio'));
           settingsSnap = await transaction.get(firestore.collection('settings').doc('global'));
           currentHeroes = await transaction.get(firestore.collection('portfolio').where('isHero', '==', true));
-          if (currentHeroes.size > 498) throw new Error('Too many existing hero flags to update safely.');
+          if (currentHeroes.size > 497) throw new Error('Too many existing hero flags to update safely.');
         }
         const audit = this.buildAuditLog('Portfolio Photo Deleted', adminUsername, 'portfolio', id, 'Deleted photograph: ' + item.title);
         transaction.delete(ref);
