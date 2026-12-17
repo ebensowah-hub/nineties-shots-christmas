@@ -1213,12 +1213,6 @@ class Database {
   // ==================== BOOKINGS ====================
   public async createBooking(data: Partial<Booking>, adminUsername: string): Promise<Booking> {
     const db = this.getDB();
-    const client = await this.findOrCreateClient(
-      data.clientName || 'Client',
-      data.clientEmail || '',
-      data.clientPhone || ''
-    );
-
     const bookingRef = generateReference('NS');
     const quote = roundNonNegativeMoney(data.quoteAmount, 'Quote amount');
     const deposit = roundNonNegativeMoney(data.depositAmount, 'Deposit amount');
@@ -1258,6 +1252,12 @@ class Database {
       }
       exchangeRate = Math.round(exchangeRate * 10000) / 10000;
     }
+
+    const client = await this.findOrCreateClient(
+      data.clientName || 'Client',
+      data.clientEmail || '',
+      data.clientPhone || ''
+    );
 
     const booking: Booking = {
       id: `bk_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
