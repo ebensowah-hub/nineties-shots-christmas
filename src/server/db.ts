@@ -1535,7 +1535,7 @@ export class Database {
     merged.totalPaid = totalPaid;
     merged.flaggedOverpayment = quote > 0 && totalPaid > quote;
 
-    merged.paymentStatus = derivePaymentStatus(quote, collected, refund);
+    merged.paymentStatus = derivePaymentStatus(quote, collected, refund, deposit);
 
     merged.updatedAt = new Date().toISOString();
 
