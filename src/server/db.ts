@@ -979,6 +979,19 @@ export class Database {
   }
 
   public async revokeAllSessions(userId: string, adminUsername: string = 'admin'): Promise<number> {
+    if (isStrictStorageMode()) {
+      return this.runProductionTransaction(async (transaction, firestore) => {
+        const sessionsSnap = await transaction.get(firestore.collection('sessions'));
+        const userSessions = sessionsSnap.docs.filter((doc: any) => (doc.data() as Session).userId === userId);
+        const audit = this.buildAuditLog(
+          'Revoke All Sessions', adminUsername, 'auth', userId,
+          `Revoked ${userSessions.length} active sessions`
+        );
+        userSessions.forEach((doc: any) => transaction.delete(doc.ref));
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+        return userSessions.length;
+      });
+    }
     const db = this.getDB();
     const sessionsSnaps = await db.collection('sessions').get();
     const userSessions = sessionsSnaps.docs.filter(d => (d.data() as Session).userId === userId);
@@ -1096,6 +1109,26 @@ export class Database {
   public async resetAdminPassword(newPlain: string, adminUsername: string = 'admin'): Promise<boolean> {
     if (!newPlain || newPlain.length < 8) {
       throw new Error('Password must be at least 8 characters long');
+    }
+    if (isStrictStorageMode()) {
+      const newHash = bcrypt.hashSync(newPlain, bcrypt.genSaltSync(10));
+      return this.runProductionTransaction(async (transaction, firestore) => {
+        const adminSnaps = await transaction.get(firestore.collection('adminUsers'));
+        const adminDoc = adminSnaps.docs.find((doc: any) =>
+          String(doc.data().username || '').toLowerCase() === adminUsername.toLowerCase()
+        );
+        if (!adminDoc) return false;
+        const admin = adminDoc.data() as StoredAdminUser;
+        const sessionsSnap = await transaction.get(firestore.collection('sessions'));
+        const audit = this.buildAuditLog(
+          'Admin Password Reset', admin.username, 'auth', admin.id,
+          'Administrator password reset via server CLI/recovery'
+        );
+        transaction.update(adminDoc.ref, { passwordHash: newHash, mustChangePassword: false });
+        sessionsSnap.docs.forEach((doc: any) => transaction.delete(doc.ref));
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+        return true;
+      });
     }
     const db = this.getDB();
     const adminSnaps = await db.collection('adminUsers').get();
