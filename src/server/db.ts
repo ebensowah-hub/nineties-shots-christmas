@@ -2129,8 +2129,6 @@ export class Database {
     if (!clientSnap.exists) return null;
 
     const client = clientSnap.data() as Client;
-    const clientEmail = (client.email || '').trim().toLowerCase();
-
     const [inqSnaps, bkSnaps] = await Promise.all([
       db.collection('inquiries').get(),
       db.collection('bookings').get()
