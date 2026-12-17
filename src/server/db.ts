@@ -1813,11 +1813,7 @@ export class Database {
           merged.originalAmount = roundNonNegativeMoney(merged.originalAmount, 'Original amount');
         }
         merged.exchangeRate = normalizeExchangeRate(merged.exchangeRate);
-        if (merged.originalAmount !== undefined && merged.originalAmount !== null) {
-      merged.originalAmount = roundNonNegativeMoney(merged.originalAmount, 'Original amount');
-    }
-    merged.exchangeRate = normalizeExchangeRate(merged.exchangeRate);
-    const quote = roundNonNegativeMoney(merged.quoteAmount, 'Quote amount');
+        const quote = roundNonNegativeMoney(merged.quoteAmount, 'Quote amount');
         const deposit = roundNonNegativeMoney(merged.depositAmount, 'Deposit amount');
         const additional = roundNonNegativeMoney(merged.additionalPayment, 'Additional payment');
         const finalP = roundNonNegativeMoney(merged.finalPayment, 'Final payment');
@@ -1895,6 +1891,10 @@ export class Database {
       error.code = 'INVALID_FINANCIAL_VALUE';
       throw error;
     }
+    if (merged.originalAmount !== undefined && merged.originalAmount !== null) {
+      merged.originalAmount = roundNonNegativeMoney(merged.originalAmount, 'Original amount');
+    }
+    merged.exchangeRate = normalizeExchangeRate(merged.exchangeRate);
 
     // Recalculate financial breakdown
     const quote = roundNonNegativeMoney(merged.quoteAmount, 'Quote amount');
@@ -1922,13 +1922,22 @@ export class Database {
 
     merged.updatedAt = new Date().toISOString();
 
+    let clientRef: any = null;
+    let clientSnap: any = null;
+    if (booking.clientId) {
+      clientRef = db.collection('clients').doc(booking.clientId);
+      clientSnap = await clientRef.get();
+      if (!clientSnap.exists) {
+        const error: any = new Error('Associated client record is missing; booking update was not committed.');
+        error.code = 'RECORD_NOT_FOUND';
+        throw error;
+      }
+    }
+
     await ref.set(sanitizeForFirestore(merged));
 
     // Recalculate client completed stats and total revenue
-    if (booking.clientId) {
-      const clientRef = db.collection('clients').doc(booking.clientId);
-      const clientSnap = await clientRef.get();
-      if (clientSnap.exists) {
+    if (clientRef && clientSnap) {
         const client = clientSnap.data() as Client;
         let completedShootsCount = client.completedShootsCount || 0;
         if (oldStatus !== 'Completed' && merged.bookingStatus === 'Completed') {
@@ -1943,7 +1952,6 @@ export class Database {
           completedShootsCount,
           updatedAt: new Date().toISOString()
         });
-      }
     }
 
     await this.addAuditLog('Booking Updated', adminUsername, 'booking', booking.id, `Updated booking ${booking.bookingReference}`);
@@ -2031,13 +2039,22 @@ export class Database {
       throw error;
     }
 
+    let clientRef: any = null;
+    let clientSnap: any = null;
+    if (booking.clientId) {
+      clientRef = db.collection('clients').doc(booking.clientId);
+      clientSnap = await clientRef.get();
+      if (!clientSnap.exists) {
+        const error: any = new Error('Associated client record is missing; booking deletion was not committed.');
+        error.code = 'RECORD_NOT_FOUND';
+        throw error;
+      }
+    }
+
     await ref.delete();
 
     // Recalculate associated client statistics accurately from all remaining records
-    if (booking.clientId) {
-      const clientRef = db.collection('clients').doc(booking.clientId);
-      const clientSnap = await clientRef.get();
-      if (clientSnap.exists) {
+    if (clientRef && clientSnap) {
         const client = clientSnap.data() as Client;
         const allBookingsSnaps = await db.collection('bookings').get();
         const remaining = allBookingsSnaps.docs
@@ -2054,7 +2071,6 @@ export class Database {
           totalRevenue,
           updatedAt: new Date().toISOString()
         });
-      }
     }
 
     await this.addAuditLog('Booking Deleted', adminUsername, 'booking', id, `Deleted booking ${booking.bookingReference}`);
