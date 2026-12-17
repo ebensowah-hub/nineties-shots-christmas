@@ -18,12 +18,16 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
       - run: npm ci --include=dev
       - name: Remove unused Firebase web SDK and update vulnerable dependencies
         run: |
           npm uninstall firebase
           npm install express@4.22.3
           npm audit fix || true
+          bun install
       - name: Report remaining advisories
         run: |
           npm audit --json > "$RUNNER_TEMP/npm-audit.json" || true
@@ -35,10 +39,10 @@ jobs:
           npm run check:prod
       - name: Commit refreshed lockfile
         run: |
-          if ! git diff --quiet -- package.json package-lock.json; then
+          if ! git diff --quiet -- package.json package-lock.json bun.lock; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add package.json package-lock.json
+            git add package.json package-lock.json bun.lock
             git commit -m "chore: refresh vulnerable dependencies"
             git push origin HEAD:security/dependency-refresh
           fi
