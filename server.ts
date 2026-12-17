@@ -24,6 +24,27 @@ interface AuthenticatedRequest extends Request {
   adminUser?: AdminUser;
 }
 
+function sendOperationError(res: Response, err: any, fallbackMessage: string): void {
+  const code = err?.code;
+  if (code === 'STORAGE_UNAVAILABLE') {
+    res.status(503).json({ error: 'STORAGE_UNAVAILABLE', message: 'Durable storage is temporarily unavailable. No financial changes were accepted.' });
+    return;
+  }
+  if (code === 'INVALID_FINANCIAL_VALUE') {
+    res.status(400).json({ error: 'VALIDATION_FAILED', message: err.message || 'Financial values are invalid.' });
+    return;
+  }
+  if (code === 'DUPLICATE_CONVERSION') {
+    res.status(409).json({ error: 'INQUIRY_ALREADY_CONVERTED', message: err.message || 'This inquiry has already been converted.' });
+    return;
+  }
+  if (code === 'RECORD_NOT_FOUND') {
+    res.status(409).json({ error: 'RELATED_RECORD_MISSING', message: err.message || 'A related record is missing; no changes were accepted.' });
+    return;
+  }
+  res.status(500).json({ error: fallbackMessage });
+}
+
 async function startServer() {
   const app = express();
   const rawPort = process.env.PORT;
@@ -521,7 +542,7 @@ async function startServer() {
 
       res.status(201).json({ success: true, booking });
     } catch (err) {
-      res.status(500).json({ error: 'Failed to convert inquiry to booking' });
+      sendOperationError(res, err, 'Failed to convert inquiry to booking');
     }
   });
 
@@ -562,7 +583,7 @@ async function startServer() {
       const booking = await db.createBooking(payload, req.adminUser!.username);
       res.status(201).json(booking);
     } catch (err) {
-      res.status(500).json({ error: 'Failed to create booking' });
+      sendOperationError(res, err, 'Failed to create booking');
     }
   });
 
@@ -615,7 +636,7 @@ async function startServer() {
       }
       res.json(updated);
     } catch (err) {
-      res.status(500).json({ error: 'Failed to update booking' });
+      sendOperationError(res, err, 'Failed to update booking');
     }
   });
 
@@ -866,7 +887,7 @@ async function startServer() {
       res.json(overview);
     } catch (err) {
       console.error('Error fetching financial overview:', err);
-      res.status(500).json({ error: 'Failed to calculate financial overview' });
+      sendOperationError(res, err, 'Failed to calculate financial overview');
     }
   });
 
@@ -880,7 +901,7 @@ async function startServer() {
       res.json(analytics);
     } catch (err) {
       console.error('Error fetching financial analytics:', err);
-      res.status(500).json({ error: 'Failed to compute financial analytics' });
+      sendOperationError(res, err, 'Failed to compute financial analytics');
     }
   });
 
@@ -907,7 +928,7 @@ async function startServer() {
       res.json(transactions);
     } catch (err) {
       console.error('Error fetching financial transactions:', err);
-      res.status(500).json({ error: 'Failed to retrieve transaction ledger' });
+      sendOperationError(res, err, 'Failed to retrieve transaction ledger');
     }
   });
 
@@ -932,7 +953,7 @@ async function startServer() {
       res.json(expenses);
     } catch (err) {
       console.error('Error fetching expenses:', err);
-      res.status(500).json({ error: 'Failed to retrieve expenses' });
+      sendOperationError(res, err, 'Failed to retrieve expenses');
     }
   });
 
@@ -940,7 +961,7 @@ async function startServer() {
     try {
       const { amount, description, category, date, paymentMethod, receiptRef, notes } = req.body;
 
-      if (amount === undefined || isNaN(Number(amount)) || Number(amount) <= 0) {
+      if (amount === undefined || !Number.isFinite(Number(amount)) || Number(amount) <= 0) {
         res.status(400).json({ error: 'Validation error: A valid positive expense amount is required.' });
         return;
       }
@@ -965,7 +986,7 @@ async function startServer() {
       res.status(201).json(expense);
     } catch (err) {
       console.error('Error creating expense:', err);
-      res.status(500).json({ error: 'Failed to create expense entry' });
+      sendOperationError(res, err, 'Failed to create expense entry');
     }
   });
 
@@ -982,7 +1003,7 @@ async function startServer() {
     try {
       const { amount, description, category, date, paymentMethod, receiptRef, notes } = req.body;
 
-      if (amount !== undefined && (isNaN(Number(amount)) || Number(amount) < 0)) {
+      if (amount !== undefined && (!Number.isFinite(Number(amount)) || Number(amount) <= 0)) {
         res.status(400).json({ error: 'Validation error: Expense amount must be a positive number.' });
         return;
       }
@@ -1008,7 +1029,7 @@ async function startServer() {
       res.json(updated);
     } catch (err) {
       console.error('Error updating expense:', err);
-      res.status(500).json({ error: 'Failed to update expense entry' });
+      sendOperationError(res, err, 'Failed to update expense entry');
     }
   });
 
@@ -1036,7 +1057,7 @@ async function startServer() {
       res.json({ success: true });
     } catch (err) {
       console.error('Error deleting expense:', err);
-      res.status(500).json({ error: 'Failed to delete expense entry' });
+      sendOperationError(res, err, 'Failed to delete expense entry');
     }
   });
 
