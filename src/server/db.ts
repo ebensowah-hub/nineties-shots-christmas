@@ -999,6 +999,47 @@ export class Database {
     newPlain: string,
     adminUsername: string
   ): Promise<{ success: boolean; error?: string; newToken?: string; user?: AdminUser }> {
+    if (!newPlain || newPlain.length < 8) {
+      return { success: false, error: 'New password must be at least 8 characters long' };
+    }
+    if (isStrictStorageMode()) {
+      const newHash = bcrypt.hashSync(newPlain, bcrypt.genSaltSync(10));
+      const newToken = crypto.randomBytes(32).toString('hex');
+      const now = new Date().toISOString();
+      const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+      return this.runProductionTransaction(async (transaction, firestore) => {
+        const adminRef = firestore.collection('adminUsers').doc(userId);
+        const adminSnap = await transaction.get(adminRef);
+        if (!adminSnap.exists) return { success: false, error: 'Administrator not found' };
+        const admin = adminSnap.data() as StoredAdminUser;
+        if (!bcrypt.compareSync(currentPlain, admin.passwordHash)) {
+          return { success: false, error: 'Current password is incorrect' };
+        }
+        const sessionsSnap = await transaction.get(firestore.collection('sessions'));
+        const audit = this.buildAuditLog(
+          'Password Changed', adminUsername, 'auth', admin.id,
+          'Admin password successfully updated and existing sessions invalidated'
+        );
+        transaction.update(adminRef, { passwordHash: newHash, mustChangePassword: false });
+        sessionsSnap.docs
+          .filter((doc: any) => (doc.data() as Session).userId === userId)
+          .forEach((doc: any) => transaction.delete(doc.ref));
+        transaction.set(firestore.collection('sessions').doc(newToken), sanitizeForFirestore({
+          token: newToken,
+          userId: admin.id,
+          username: admin.username,
+          createdAt: now,
+          expiresAt
+        }));
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+        const { passwordHash: _, ...userSafe } = admin;
+        return {
+          success: true,
+          newToken,
+          user: { ...userSafe, mustChangePassword: false }
+        };
+      });
+    }
     const db = this.getDB();
     const adminRef = db.collection('adminUsers').doc(userId);
     const adminSnap = await adminRef.get();
