@@ -286,7 +286,7 @@ export class Database {
     try {
       return await this.firestore.runTransaction(async (transaction) => operation(transaction, this.firestore!));
     } catch (err: any) {
-      if (['INVALID_FINANCIAL_VALUE', 'DUPLICATE_CONVERSION', 'RECORD_NOT_FOUND'].includes(err?.code)) {
+      if (['INVALID_FINANCIAL_VALUE', 'DUPLICATE_CONVERSION', 'RECORD_NOT_FOUND', 'FINANCIAL_RECORD_LOCKED'].includes(err?.code)) {
         throw err;
       }
       const unavailable: any = new Error('Firestore transaction failed; the financial operation was not committed.');
@@ -1584,6 +1584,21 @@ export class Database {
         const bookingSnap = await transaction.get(bookingRef);
         if (!bookingSnap.exists) return false;
         const booking = bookingSnap.data() as Booking;
+        const financialHistory = [
+          booking.quoteAmount, booking.originalAmount, booking.depositAmount,
+          booking.additionalPayment, booking.finalPayment, booking.refundAmount,
+          booking.totalPaid
+        ].some((value) => {
+          if (value === undefined || value === null) return false;
+          const amount = Number(value);
+          return !Number.isFinite(amount) || amount !== 0;
+        }) || ['Deposit Paid', 'Partially Paid', 'Paid', 'Refunded'].includes(booking.paymentStatus);
+
+        if (financialHistory) {
+          const error: any = new Error('This booking has a quote or payment history and cannot be deleted. Cancel or update it instead so the financial ledger remains intact.');
+          error.code = 'FINANCIAL_RECORD_LOCKED';
+          throw error;
+        }
 
         let clientRef: any = null;
         let clientSnap: any = null;
@@ -1627,6 +1642,22 @@ export class Database {
     if (!snap.exists) return false;
 
     const booking = snap.data() as Booking;
+    const financialHistory = [
+      booking.quoteAmount, booking.originalAmount, booking.depositAmount,
+      booking.additionalPayment, booking.finalPayment, booking.refundAmount,
+      booking.totalPaid
+    ].some((value) => {
+      if (value === undefined || value === null) return false;
+      const amount = Number(value);
+      return !Number.isFinite(amount) || amount !== 0;
+    }) || ['Deposit Paid', 'Partially Paid', 'Paid', 'Refunded'].includes(booking.paymentStatus);
+
+    if (financialHistory) {
+      const error: any = new Error('This booking has a quote or payment history and cannot be deleted. Cancel or update it instead so the financial ledger remains intact.');
+      error.code = 'FINANCIAL_RECORD_LOCKED';
+      throw error;
+    }
+
     await ref.delete();
 
     // Recalculate associated client statistics accurately from all remaining records
