@@ -741,8 +741,9 @@ async function main() {
     });
     process.env.FORCE_PRODUCTION_STORAGE_GUARD_TEST = 'false';
     try {
-      const previewClientBefore = (await database.getClients('preview-lifecycle@example.invalid'))[0];
-      assert.equal(previewClientBefore.inquiriesCount, 1);
+      const previewClientBefore = await database.getClientById(previewLifecycleInquiry.clientId);
+      assert.ok(previewClientBefore, 'preview inquiry must retain its stable client relationship');
+      assert.equal(previewClientBefore.client.inquiriesCount, 1);
       const safeInquiryUpdate = await database.updateInquiry(previewLifecycleInquiry.id, {
         status: 'Contacted',
         notes: 'Reviewed in preview',
@@ -759,8 +760,9 @@ async function main() {
       assert.equal((await database.getInquiryById(previewLifecycleInquiry.id))?.email, 'preview-lifecycle@example.invalid',
         'non-strict inquiry updates must not rewrite submitted contact details');
       assert.equal(await database.deleteInquiry(previewLifecycleInquiry.id, 'ci-test'), true);
-      const previewClientAfter = (await database.getClients('preview-lifecycle@example.invalid'))[0];
-      assert.equal(previewClientAfter.inquiriesCount, 0,
+      const previewClientAfter = await database.getClientById(previewLifecycleInquiry.clientId);
+      assert.ok(previewClientAfter, 'deleting an inquiry must not delete its client');
+      assert.equal(previewClientAfter.client.inquiriesCount, 0,
         'non-strict inquiry deletion must decrement the associated client inquiry count');
     } finally {
       process.env.FORCE_PRODUCTION_STORAGE_GUARD_TEST = 'true';
