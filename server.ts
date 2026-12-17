@@ -61,6 +61,15 @@ function sendOperationError(res: Response, err: any, fallbackMessage: string): v
 
 async function startServer() {
   const app = express();
+  const configuredProxyHops = process.env.TRUST_PROXY_HOPS;
+  const proxyHops = configuredProxyHops === undefined
+    ? (process.env.NODE_ENV === 'production' ? 1 : false)
+    : Number(configuredProxyHops);
+  if (proxyHops === false || (typeof proxyHops === 'number' && Number.isInteger(proxyHops) && proxyHops >= 0)) {
+    app.set('trust proxy', proxyHops);
+  } else {
+    throw new Error('TRUST_PROXY_HOPS must be a non-negative integer.');
+  }
   const rawPort = process.env.PORT;
   const nginxPort = process.env.NGINX_PORT ? parseInt(process.env.NGINX_PORT, 10) : null;
   const isBehindNginxProxy = Boolean(nginxPort && (process.env.CONTROL_PLANE_PORT || process.env.DEFAULT_APP_PORT));
@@ -327,7 +336,7 @@ async function startServer() {
   app.post('/api/admin/login', async (req, res) => {
     try {
       const { username, password } = req.body;
-      const clientIp = (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() || req.ip || 'unknown';
+      const clientIp = req.ip || 'unknown';
 
       if (!username || !password) {
         res.status(400).json({ error: 'Username and password are required' });
