@@ -142,10 +142,30 @@ async function main() {
       depositAmount: 20,
       bookingStatus: 'Cancelled'
     }, 'ci-test');
+    await database.createBooking({
+      clientName: 'Unpaid Receivable Client',
+      clientEmail: 'unpaid-receivable@example.invalid',
+      clientPhone: '+233200000004',
+      serviceTitle: 'Unpaid active booking',
+      date: '2026-12-24',
+      quoteAmount: 100,
+      bookingStatus: 'Confirmed'
+    }, 'ci-test');
+    await database.createBooking({
+      clientName: 'Overpaid Client',
+      clientEmail: 'overpaid-client@example.invalid',
+      clientPhone: '+233200000005',
+      serviceTitle: 'Overpaid active booking',
+      date: '2026-12-25',
+      quoteAmount: 100,
+      depositAmount: 150,
+      bookingStatus: 'Confirmed'
+    }, 'ci-test');
+
     const dashboardStats = await database.getDashboardStats();
-    assert.equal(dashboardStats.totalRevenue, 120, 'cancelled unpaid quote is excluded while retained deposit remains revenue');
-    assert.equal(dashboardStats.paidRevenue, 80);
-    assert.equal(dashboardStats.outstandingRevenue, 40, 'cancelled unpaid quote must not count as outstanding');
+    assert.equal(dashboardStats.totalRevenue, 320, 'active quotes and retained cancelled deposits contribute to total revenue');
+    assert.equal(dashboardStats.paidRevenue, 230);
+    assert.equal(dashboardStats.outstandingRevenue, 140, 'receivables are summed per booking; cancelled unpaid quotes and overpayments do not distort them');
 
     await assert.rejects(
       () => database.updateBooking(booking.id, { refundAmount: 1000 }, 'ci-test'),
