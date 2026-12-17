@@ -52,7 +52,8 @@ async function startServer() {
   try {
     await db.init();
   } catch (err: any) {
-    console.warn('[NINETIES SHOTS] [STARTUP WARNING] Database initialization warning:', err.message);
+    console.error('[NINETIES SHOTS] [STARTUP FAILURE] Database initialization failed:', err.message);
+    if (process.env.NODE_ENV === 'production') throw err;
   }
 
   // JSON payload parser
@@ -102,7 +103,17 @@ async function startServer() {
       return;
     }
 
-    const adminUser = await db.validateSession(token);
+    let adminUser: AdminUser | null;
+    try {
+      adminUser = await db.validateSession(token);
+    } catch (err: any) {
+      if (err?.code === 'STORAGE_UNAVAILABLE') {
+        res.status(503).json({ error: 'STORAGE_UNAVAILABLE', message: 'Administrator authentication is temporarily unavailable because durable storage cannot be reached.' });
+        return;
+      }
+      next(err);
+      return;
+    }
     if (!adminUser) {
       res.status(401).json({ error: 'Unauthorized: Session invalid or expired. Please log in again.' });
       return;
@@ -176,7 +187,7 @@ async function startServer() {
         socials: settings.socials
       });
     } catch (err: any) {
-      res.status(500).json({ error: 'Failed to retrieve public configuration' });
+      res.status((err as any)?.code === 'STORAGE_UNAVAILABLE' ? 503 : 500).json({ error: 'Failed to retrieve public configuration' });
     }
   });
 
