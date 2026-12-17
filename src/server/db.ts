@@ -1506,6 +1506,49 @@ class Database {
   }
 
   public async deleteBooking(id: string, adminUsername: string): Promise<boolean> {
+    if (isStrictStorageMode()) {
+      return this.runProductionTransaction(async (transaction, firestore) => {
+        const bookingRef = firestore.collection('bookings').doc(id);
+        const bookingSnap = await transaction.get(bookingRef);
+        if (!bookingSnap.exists) return false;
+        const booking = bookingSnap.data() as Booking;
+
+        let clientRef: any = null;
+        let clientSnap: any = null;
+        let remainingBookings: Booking[] = [];
+        if (booking.clientId) {
+          clientRef = firestore.collection('clients').doc(booking.clientId);
+          clientSnap = await transaction.get(clientRef);
+          if (!clientSnap.exists) {
+            const error: any = new Error('Associated client record is missing; booking deletion was not committed.');
+            error.code = 'RECORD_NOT_FOUND';
+            throw error;
+          }
+          const allBookings = await transaction.get(firestore.collection('bookings'));
+          const client = clientSnap.data() as Client;
+          const clientEmail = (client.email || '').trim().toLowerCase();
+          remainingBookings = allBookings.docs
+            .filter((doc: any) => doc.id !== id)
+            .map((doc: any) => doc.data() as Booking)
+            .filter((item: Booking) => item.clientId === client.id ||
+              (clientEmail && item.clientEmail && item.clientEmail.trim().toLowerCase() === clientEmail));
+        }
+
+        const audit = this.buildAuditLog('Booking Deleted', adminUsername, 'booking', id, 'Deleted booking ' + booking.bookingReference);
+        transaction.delete(bookingRef);
+        if (clientRef && clientSnap) {
+          transaction.update(clientRef, {
+            bookingsCount: remainingBookings.length,
+            completedShootsCount: remainingBookings.filter(item => item.bookingStatus === 'Completed').length,
+            totalRevenue: Math.round((remainingBookings.reduce((sum, item) => sum + Number(item.totalPaid || 0), 0) + Number.EPSILON) * 100) / 100,
+            updatedAt: new Date().toISOString()
+          });
+        }
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+        return true;
+      });
+    }
+
     const db = this.getDB();
     const ref = db.collection('bookings').doc(id);
     const snap = await ref.get();
