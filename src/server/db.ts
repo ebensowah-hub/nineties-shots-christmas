@@ -1397,6 +1397,19 @@ class Database {
   }
 
   public async updateBooking(id: string, updates: Partial<Booking>, adminUsername: string): Promise<Booking | null> {
+    const editableUpdates: Partial<Booking> = {};
+    const editableFields: Array<keyof Booking> = [
+      'serviceId', 'serviceTitle', 'date', 'time', 'location',
+      'quoteAmount', 'originalAmount', 'originalCurrency', 'exchangeRate',
+      'rateType', 'convertedAt', 'depositAmount', 'additionalPayment',
+      'finalPayment', 'refundAmount', 'bookingStatus', 'notes'
+    ];
+    for (const field of editableFields) {
+      if (Object.prototype.hasOwnProperty.call(updates, field)) {
+        (editableUpdates as any)[field] = (updates as any)[field];
+      }
+    }
+
     if (isStrictStorageMode()) {
       return this.runProductionTransaction(async (transaction, firestore) => {
         const bookingRef = firestore.collection('bookings').doc(id);
@@ -1404,7 +1417,7 @@ class Database {
         if (!bookingSnap.exists) return null;
         const booking = bookingSnap.data() as Booking;
         const merged: Booking = {
-          ...booking, ...updates,
+          ...booking, ...editableUpdates,
           id: booking.id, bookingReference: booking.bookingReference,
           clientId: booking.clientId, createdAt: booking.createdAt
         };
@@ -1480,7 +1493,7 @@ class Database {
 
     const merged = {
       ...booking,
-      ...updates,
+      ...editableUpdates,
       id: booking.id,
       bookingReference: booking.bookingReference,
       clientId: booking.clientId,
