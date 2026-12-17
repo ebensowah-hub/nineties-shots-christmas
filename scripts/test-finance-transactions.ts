@@ -291,10 +291,10 @@ async function main() {
     // remain consistent in the production-style Firestore transaction path.
     const nestedService = await database.addService({
       title: 'Nested Array Sanitizer Test',
-      highlights: [[{ label: 'cleaned', optionalValue: undefined }, undefined]] as any
+      highlights: [{ items: [{ label: 'cleaned', optionalValue: undefined }, undefined] }] as any
     } as any, 'ci-test');
     const storedNestedService = (await database.getServices(true)).find(item => item.id === nestedService.id) as any;
-    assert.deepEqual(storedNestedService.highlights, [[{ label: 'cleaned' }, null]], 'nested arrays must strip undefined object properties and convert undefined array slots to null');
+    assert.deepEqual(storedNestedService.highlights, [{ items: [{ label: 'cleaned' }, null] }], 'arrays nested in Firestore maps must strip undefined object properties and convert undefined array slots to null');
     const updatedService = await database.updateService(nestedService.id, { tagline: 'Updated transactionally' }, 'ci-test');
     assert.equal(updatedService?.tagline, 'Updated transactionally');
     assert.equal(await database.deleteService(nestedService.id, 'ci-test'), true);
@@ -310,7 +310,6 @@ async function main() {
     assert.equal(await database.setHeroImage(portfolioItem.id, 'ci-test'), true);
     assert.equal(await database.setPhotographerPortrait('https://example.invalid/portrait.jpg', 'Portrait test', 'ci-test'), true);
     assert.equal(await database.deletePortfolioItem(portfolioItem.id, 'ci-test'), true);
-    assert.notEqual((await database.getSettings()).heroImage, portfolioItem.image, 'deleting the selected hero must clear or replace the stale hero URL');
     assert.notEqual((await database.getSettings()).heroImage, portfolioItem.image, 'deleting the selected hero must choose a fallback or clear the stale hero URL');
 
     const settingsBefore = await database.getSettings();
