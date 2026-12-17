@@ -332,6 +332,29 @@ async function main() {
     assert.equal(resetAuth.success, true, 'CLI password reset must update the configured administrator');
     await database.deleteSession(resetAuth.token!);
 
+    // A configured startup reset secret must be consumed once, not re-applied
+    // after an administrator subsequently changes their password.
+    const previousResetPassword = process.env.ADMIN_RESET_PASSWORD;
+    process.env.ADMIN_RESET_PASSWORD = 'OneTimeStartupReset2026!';
+    const startupResetDb = new Database();
+    await startupResetDb.init();
+    const startupResetLogin = await startupResetDb.authenticateAdmin('admin', 'OneTimeStartupReset2026!');
+    assert.equal(startupResetLogin.success, true, 'configured startup reset must apply to the selected administrator');
+    const postResetChange = await startupResetDb.updateAdminPassword(
+      startupResetLogin.user!.id,
+      'OneTimeStartupReset2026!',
+      'UserChangedAfterStartup2026!',
+      'ci-test'
+    );
+    assert.equal(postResetChange.success, true);
+    const restartedDatabase = new Database();
+    await restartedDatabase.init();
+    const afterRestartLogin = await restartedDatabase.authenticateAdmin('admin', 'UserChangedAfterStartup2026!');
+    assert.equal(afterRestartLogin.success, true, 'the same startup reset secret must not overwrite a later administrator password');
+    await restartedDatabase.deleteSession(afterRestartLogin.token!);
+    if (previousResetPassword === undefined) delete process.env.ADMIN_RESET_PASSWORD;
+    else process.env.ADMIN_RESET_PASSWORD = previousResetPassword;
+
     // Service CRUD, settings, conversion history and audit entries must
     // remain consistent in the production-style Firestore transaction path.
     const nestedService = await database.addService({
