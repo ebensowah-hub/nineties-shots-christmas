@@ -698,6 +698,27 @@ async function main() {
       assert.equal(previewBooking.clientId, previewInquiry.clientId,
         'non-strict inquiry conversion must preserve the inquiry client relationship');
       await assert.rejects(
+        () => database.updateBooking(previewBooking.id, { originalAmount: -1 }, 'ci-test'),
+        (error: any) => error?.code === 'INVALID_FINANCIAL_VALUE'
+      );
+      await assert.rejects(
+        () => database.updateBooking(previewBooking.id, { exchangeRate: 0 }, 'ci-test'),
+        (error: any) => error?.code === 'INVALID_FINANCIAL_VALUE'
+      );
+      const previewBookingBeforeMissingClient = await database.getBookingById(previewBooking.id);
+      await (database as any).firestore.collection('clients').doc(previewInquiry.clientId).delete();
+      await assert.rejects(
+        () => database.updateBooking(previewBooking.id, { notes: 'Must not commit' }, 'ci-test'),
+        (error: any) => error?.code === 'RECORD_NOT_FOUND'
+      );
+      await assert.rejects(
+        () => database.deleteBooking(previewBooking.id, 'ci-test'),
+        (error: any) => error?.code === 'RECORD_NOT_FOUND'
+      );
+      const previewBookingAfterMissingClient = await database.getBookingById(previewBooking.id);
+      assert.deepEqual(previewBookingAfterMissingClient, previewBookingBeforeMissingClient,
+        'missing linked client must prevent preview booking updates and deletion');
+      await assert.rejects(
         () => database.createBooking({
           inquiryId: previewInquiry.id,
           clientName: previewInquiry.clientName,
