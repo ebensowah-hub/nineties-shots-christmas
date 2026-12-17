@@ -1,0 +1,49 @@
+name: Mirror verified backup into Christmas repository
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clone and validate verified backup
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --mirror https://github.com/ebensowah-hub/nineties-shots-backup.git source.git
+          cd source.git
+          git fsck --full --no-reflogs
+          git for-each-ref --format='%(refname) %(objectname)' refs/heads refs/tags | sort > ../source-refs.txt
+          cat > ../expected-refs.txt <<'EOF'
+          refs/heads/feat/cloudflare-render-separation 4a51f63eb48bd5f85e21f8d57bcca25c89598fa2
+          refs/heads/fix/durable-storage-integrity 0e2f7bb13b3f8ac33b6398a4e7949dc4adb715a2
+          refs/heads/main b05e753d6638dd82bbcb236a021d2787fd2f29e3
+          refs/heads/test/owner-local-backup-editing b9da7d39f52f616669b0655bbc28895f2cb36255
+          EOF
+          diff -u ../expected-refs.txt ../source-refs.txt
+          test "$(git rev-list --count --branches --tags)" = "31"
+          git fsck --full --no-reflogs --unreachable > ../unreachable-objects.txt 2>&1 || true
+          test ! -s ../unreachable-objects.txt
+
+      - name: Push verified branches and tags to Christmas repository
+        env:
+          GH_TOKEN: ${{ secrets.MIRROR_PUSH_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "${GH_TOKEN:-}"
+          git -C source.git push "https://x-access-token:${GH_TOKEN}@github.com/ebensowah-hub/nineties-shots-christmas.git" '+refs/heads/*:refs/heads/*' '+refs/tags/*:refs/tags/*'
+
+      - name: Verify Christmas refs
+        env:
+          GH_TOKEN: ${{ secrets.MIRROR_PUSH_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git ls-remote "https://x-access-token:${GH_TOKEN}@github.com/ebensowah-hub/nineties-shots-christmas.git" 'refs/heads/*' 'refs/tags/*' | awk '{print $2 " " $1}' | sort > christmas-refs.txt
+          diff -u source-refs.txt christmas-refs.txt
+          echo "Christmas repository refs match the verified backup."
