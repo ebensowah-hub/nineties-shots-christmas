@@ -508,7 +508,7 @@ async function startServer() {
         upcomingBookings
       });
     } catch (err) {
-      res.status(500).json({ error: 'Failed to retrieve dashboard stats' });
+      sendStorageAwareError(res, err, 'Failed to retrieve dashboard stats');
     }
   });
 
@@ -750,7 +750,7 @@ async function startServer() {
       const item = await db.addPortfolioItem(req.body, req.adminUser!.username);
       res.status(200).json(item);
     } catch (err) {
-      res.status(500).json({ error: 'Failed to add portfolio item' });
+      sendStorageAwareError(res, err, 'Failed to add portfolio item');
     }
   });
 
@@ -763,7 +763,7 @@ async function startServer() {
       }
       res.json(updated);
     } catch (err) {
-      res.status(500).json({ error: 'Failed to update portfolio item' });
+      sendStorageAwareError(res, err, 'Failed to update portfolio item');
     }
   });
 
@@ -888,7 +888,7 @@ async function startServer() {
       const srv = await db.addService(req.body, req.adminUser!.username);
       res.status(201).json(srv);
     } catch (err) {
-      res.status(500).json({ error: 'Failed to add service' });
+      sendStorageAwareError(res, err, 'Failed to add service');
     }
   });
 
@@ -901,7 +901,7 @@ async function startServer() {
       }
       res.json(updated);
     } catch (err) {
-      res.status(500).json({ error: 'Failed to update service' });
+      sendStorageAwareError(res, err, 'Failed to update service');
     }
   });
 
@@ -924,7 +924,7 @@ async function startServer() {
       const updated = await db.updateSettings(req.body, req.adminUser!.username);
       res.json(updated);
     } catch (err) {
-      res.status(500).json({ error: 'Failed to update settings' });
+      sendStorageAwareError(res, err, 'Failed to update settings');
     }
   });
 
@@ -1245,7 +1245,7 @@ async function startServer() {
       });
     } catch (err: any) {
       console.error('Error converting currency:', err);
-      res.status(500).json({ error: 'Server error processing currency conversion.' });
+      sendStorageAwareError(res, err, 'Server error processing currency conversion.');
     }
   });
 
@@ -1255,7 +1255,7 @@ async function startServer() {
       const history = await db.getConversionHistory(50);
       res.json(history);
     } catch (err) {
-      res.status(500).json({ error: 'Failed to retrieve conversion history.' });
+      sendStorageAwareError(res, err, 'Failed to retrieve conversion history.');
     }
   });
 
@@ -1265,7 +1265,7 @@ async function startServer() {
       await db.clearConversionHistory(req.adminUser!.username);
       res.json({ success: true, message: 'Conversion history cleared.' });
     } catch (err) {
-      res.status(500).json({ error: 'Failed to clear conversion history.' });
+      sendStorageAwareError(res, err, 'Failed to clear conversion history.');
     }
   });
 
