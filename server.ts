@@ -641,12 +641,16 @@ async function startServer() {
   });
 
   app.delete('/api/admin/bookings/:id', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
-    const success = await db.deleteBooking(req.params.id, req.adminUser!.username);
-    if (!success) {
-      res.status(404).json({ error: 'Booking not found' });
-      return;
+    try {
+      const success = await db.deleteBooking(req.params.id, req.adminUser!.username);
+      if (!success) {
+        res.status(404).json({ error: 'Booking not found' });
+        return;
+      }
+      res.json({ success: true });
+    } catch (err) {
+      sendOperationError(res, err, 'Failed to delete booking');
     }
-    res.json({ success: true });
   });
 
   // Clients CRM
