@@ -5,6 +5,7 @@ import multer from 'multer';
 import { createServer as createViteServer } from 'vite';
 import { db } from './src/server/db';
 import { sendStorageAwareError } from './src/server/httpErrors';
+import { createCorsMiddleware } from './src/server/cors';
 import { AdminUser } from './src/types';
 import { uploadPortfolioImage, MAX_FILE_SIZE_BYTES, checkStorageStatus } from './src/server/storageService';
 import {
@@ -89,6 +90,9 @@ async function startServer() {
     console.error('[NINETIES SHOTS] [STARTUP FAILURE] Database initialization failed:', err.message);
     if (process.env.NODE_ENV === 'production' || (process.env.NODE_ENV === 'test' && process.env.FORCE_PRODUCTION_STORAGE_GUARD_TEST === 'true')) throw err;
   }
+
+  // Enforce an explicit allowlist for cross-origin frontend/API requests.
+  app.use(createCorsMiddleware());
 
   // JSON payload parser
   app.use(express.json({ limit: '25mb' }));
