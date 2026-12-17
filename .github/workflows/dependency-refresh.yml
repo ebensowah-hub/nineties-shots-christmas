@@ -28,6 +28,7 @@ jobs:
           npm install express@4.22.3
           npm audit fix || true
           bun install
+          bun update
           bun install --frozen-lockfile
       - name: Report remaining advisories
         run: |
