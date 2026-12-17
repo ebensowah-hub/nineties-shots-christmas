@@ -140,6 +140,27 @@ function isValidDateOnly(value: string): boolean {
   return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
 }
 
+function resolveClientIdentityMatch(docs: any[], email: string, phone: string): any | null {
+  const cleanEmail = (email || '').trim().toLowerCase();
+  const cleanPhone = (phone || '').replace(/[^0-9]/g, '');
+  const emailMatches = cleanEmail ? docs.filter((doc: any) => {
+    const candidate = doc.data() as Client;
+    return (candidate.email || '').trim().toLowerCase() === cleanEmail;
+  }) : [];
+  const phoneMatches = cleanPhone ? docs.filter((doc: any) => {
+    const candidate = doc.data() as Client;
+    return (candidate.phone || '').replace(/[^0-9]/g, '') === cleanPhone;
+  }) : [];
+  const matches = new Map<string, any>();
+  [...emailMatches, ...phoneMatches].forEach((doc: any) => matches.set(doc.id, doc));
+  if (matches.size > 1) {
+    const error: any = new Error('Client email and phone match different existing client records. Review the client records before proceeding; no records were merged or changed.');
+    error.code = 'CLIENT_IDENTITY_CONFLICT';
+    throw error;
+  }
+  return matches.values().next().value || null;
+}
+
 function derivePaymentStatus(quote: number, collected: number, refund: number, deposit: number): PaymentStatus {
   const netPaid = Math.max(0, Math.round((collected - refund + Number.EPSILON) * 100) / 100);
   if (quote <= 0) return 'Not Set';
@@ -294,7 +315,7 @@ export class Database {
     try {
       return await this.firestore.runTransaction(async (transaction) => operation(transaction, this.firestore!));
     } catch (err: any) {
-      if (['INVALID_FINANCIAL_VALUE', 'DUPLICATE_CONVERSION', 'RECORD_NOT_FOUND', 'FINANCIAL_RECORD_LOCKED'].includes(err?.code)) {
+      if (['INVALID_FINANCIAL_VALUE', 'DUPLICATE_CONVERSION', 'RECORD_NOT_FOUND', 'FINANCIAL_RECORD_LOCKED', 'CLIENT_IDENTITY_CONFLICT'].includes(err?.code)) {
         throw err;
       }
       console.error('[DB] Firestore transaction failure:', err?.code || 'UNKNOWN', err?.message || err);
@@ -1240,11 +1261,7 @@ export class Database {
     const clientSnaps = await db.collection('clients').get();
     const clients = clientSnaps.docs.map(d => d.data() as Client);
 
-    let client = clients.find(c => {
-      const matchEmail = cleanEmail && c.email.trim().toLowerCase() === cleanEmail;
-      const matchPhone = cleanPhone && c.phone.replace(/[^0-9]/g, '') === cleanPhone;
-      return matchEmail || matchPhone;
-    });
+    const client = resolveClientIdentityMatch(clientSnaps.docs, cleanEmail, cleanPhone)?.data() as Client | undefined;
 
     if (!client) {
       const newClient: Client = {
@@ -1292,12 +1309,7 @@ export class Database {
         const clientsSnap = await transaction.get(firestore.collection('clients'));
         const cleanEmail = (form.email || '').trim().toLowerCase();
         const cleanPhone = (form.phoneOrWhatsapp || '').replace(/[^0-9]/g, '');
-        const existingDoc = clientsSnap.docs.find((doc: any) => {
-          const candidate = doc.data() as Client;
-          const emailMatch = cleanEmail && (candidate.email || '').trim().toLowerCase() === cleanEmail;
-          const phoneMatch = cleanPhone && (candidate.phone || '').replace(/[^0-9]/g, '') === cleanPhone;
-          return Boolean(emailMatch || phoneMatch);
-        });
+        const existingDoc = resolveClientIdentityMatch(clientsSnap.docs, cleanEmail, cleanPhone);
         const clientRef = existingDoc
           ? existingDoc.ref
           : firestore.collection('clients').doc(`cli_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`);
@@ -1597,13 +1609,21 @@ export class Database {
         const clientsSnap = await transaction.get(firestore.collection('clients'));
         const cleanEmail = (data.clientEmail || sourceInquiry?.email || '').trim().toLowerCase();
         const cleanPhone = (data.clientPhone || sourceInquiry?.phone || '').replace(/[^0-9]/g, '');
-        const clientDoc = clientsSnap.docs.find((doc: any) => {
-          if (sourceInquiry?.clientId && doc.id === sourceInquiry.clientId) return true;
-          const candidate = doc.data() as Client;
-          const emailMatch = cleanEmail && (candidate.email || '').trim().toLowerCase() === cleanEmail;
-          const phoneMatch = cleanPhone && (candidate.phone || '').replace(/[^0-9]/g, '') === cleanPhone;
-          return Boolean(emailMatch || phoneMatch);
-        });
+        const identityMatch = resolveClientIdentityMatch(clientsSnap.docs, cleanEmail, cleanPhone);
+        const linkedInquiryClient = sourceInquiry?.clientId
+          ? clientsSnap.docs.find((doc: any) => doc.id === sourceInquiry!.clientId) || null
+          : null;
+        if (sourceInquiry?.clientId && !linkedInquiryClient) {
+          const error: any = new Error('The source inquiry references a client record that no longer exists. Review the inquiry before converting it.');
+          error.code = 'RECORD_NOT_FOUND';
+          throw error;
+        }
+        if (linkedInquiryClient && identityMatch && linkedInquiryClient.id !== identityMatch.id) {
+          const error: any = new Error('The source inquiry and supplied contact details resolve to different clients. Review the records before converting; no records were merged or changed.');
+          error.code = 'CLIENT_IDENTITY_CONFLICT';
+          throw error;
+        }
+        const clientDoc = linkedInquiryClient || identityMatch;
 
         const clientRef = clientDoc
           ? clientDoc.ref
@@ -2047,12 +2067,12 @@ export class Database {
 
     const inquiries = inqSnaps.docs
       .map(d => d.data() as Inquiry)
-      .filter(i => i.clientId === id || (clientEmail && i.email && i.email.trim().toLowerCase() === clientEmail))
+      .filter(i => i.clientId === id || (!i.clientId && clientEmail && i.email && i.email.trim().toLowerCase() === clientEmail))
       .sort((a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime());
 
     const bookings = bkSnaps.docs
       .map(d => d.data() as Booking)
-      .filter(b => b.clientId === id || (clientEmail && b.clientEmail && b.clientEmail.trim().toLowerCase() === clientEmail))
+      .filter(b => b.clientId === id || (!b.clientId && clientEmail && b.clientEmail && b.clientEmail.trim().toLowerCase() === clientEmail))
       .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
 
     return { client, inquiries, bookings };
