@@ -275,6 +275,18 @@ async function main() {
     assert.equal(clientsAfterUpdate[0].totalRevenue, 60);
     assert.equal(clientsAfterUpdate[0].completedShootsCount, 1);
 
+    // A later refund must reduce both the booking's net paid amount and the
+    // client ledger exactly once; reversing that refund must restore both.
+    updated = (await database.updateBooking(booking.id, { refundAmount: 5 }, 'ci-test'))!;
+    assert.equal(updated.totalPaid, 55, 'refund update must reduce net booking collections');
+    assert.equal(updated.paymentStatus, 'Partially Paid');
+    let clientAfterRefund = await database.getClients('finance-test@example.invalid');
+    assert.equal(clientAfterRefund[0].totalRevenue, 55, 'refund update must reduce client lifetime revenue');
+    updated = (await database.updateBooking(booking.id, { refundAmount: 0 }, 'ci-test'))!;
+    assert.equal(updated.totalPaid, 60, 'refund reversal must restore net booking collections');
+    clientAfterRefund = await database.getClients('finance-test@example.invalid');
+    assert.equal(clientAfterRefund[0].totalRevenue, 60, 'refund reversal must restore client lifetime revenue');
+
     await database.createBooking({
       clientName: 'Cancelled Test Client',
       clientEmail: 'cancelled-test@example.invalid',
