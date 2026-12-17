@@ -577,12 +577,10 @@ class Database {
       const defaultPasswordHash = bcrypt.hashSync(plainPassword, salt);
 
       if (generated) {
-        console.log('\n' + '='.repeat(72));
-        console.log('[NINETIES SHOTS] INITIAL ADMINISTRATOR ACCOUNT PROVISIONED');
-        console.log(`Username: ${envAdminUsername}`);
-        console.log(`Initial Password: ${plainPassword}`);
-        console.log('SAVE THIS PASSWORD NOW — IT WILL NOT BE SHOWN AGAIN.');
-        console.log('='.repeat(72) + '\n');
+        // Never print generated credentials. Configure ADMIN_INITIAL_PASSWORD
+        // or ADMIN_RESET_PASSWORD through the hosting provider's secret store
+        // before enabling administrator access.
+        console.warn('[NINETIES SHOTS] An initial administrator was provisioned with a generated credential. For secure access, set ADMIN_INITIAL_PASSWORD or ADMIN_RESET_PASSWORD in the hosting secret store; credentials are never written to logs.');
       }
 
       const initialAdmin: StoredAdminUser = {
