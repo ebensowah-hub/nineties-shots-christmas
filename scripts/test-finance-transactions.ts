@@ -12,10 +12,11 @@ const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nineties-finance-test-'))
 process.env.DB_FILE_PATH = path.join(tempDir, 'db.json');
 
 async function main() {
-  const [{ Database }, firebaseApp, httpErrors] = await Promise.all([
+  const [{ Database }, firebaseApp, httpErrors, corsModule] = await Promise.all([
     import('../src/server/db'),
     import('firebase-admin/app'),
-    import('../src/server/httpErrors')
+    import('../src/server/httpErrors'),
+    import('../src/server/cors')
   ]);
   const database = new Database();
   try {
@@ -39,6 +40,30 @@ async function main() {
     };
     httpErrors.sendStorageAwareError(genericErrorResponse, new Error('unexpected'), 'fallback');
     assert.equal(genericErrorResponse.statusCode, 500, 'unexpected failures must remain HTTP 500');
+
+    const cors = corsModule.createCorsMiddleware('https://nineties.example', true);
+    const allowedCorsResponse: any = {
+      headers: {}, statusCode: 0, ended: false,
+      setHeader(name: string, value: string) { this.headers[name] = value; },
+      status(code: number) { this.statusCode = code; return this; },
+      end() { this.ended = true; return this; }
+    };
+    let allowedCorsNext = false;
+    cors({ headers: { origin: 'https://nineties.example' }, method: 'OPTIONS' } as any, allowedCorsResponse, () => { allowedCorsNext = true; });
+    assert.equal(allowedCorsResponse.statusCode, 204, 'approved CORS preflight must return 204');
+    assert.equal(allowedCorsResponse.headers['Access-Control-Allow-Origin'], 'https://nineties.example');
+    assert.equal(allowedCorsNext, false, 'preflight must end without entering API routes');
+
+    const blockedCorsResponse: any = {
+      statusCode: 0, body: null,
+      setHeader() {},
+      status(code: number) { this.statusCode = code; return this; },
+      json(body: unknown) { this.body = body; return this; }
+    };
+    cors({ headers: { origin: 'https://unapproved.example' }, method: 'POST' } as any, blockedCorsResponse, () => {});
+    assert.equal(blockedCorsResponse.statusCode, 403, 'unapproved production origins must be rejected');
+    assert.equal(blockedCorsResponse.body.error, 'ORIGIN_NOT_ALLOWED');
+
 
 
     // A failed conversion must not persist a newly-created client outside the
