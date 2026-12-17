@@ -263,6 +263,8 @@ async function main() {
     );
     assert.equal(await database.deleteInquiry(inquiryForAudit.id, 'ci-test'), true);
     assert.equal(await database.getInquiryById(inquiryForAudit.id), null);
+    const clientsAfterInquiryDelete = await database.getClients('inquiry-atomicity@example.invalid');
+    assert.equal(clientsAfterInquiryDelete[0].inquiriesCount, 0, 'deleting an inquiry must decrement the client inquiry count atomically');
 
     const auth = await database.authenticateAdmin('admin', 'LocalEmulatorTestOnly2026!');
     assert.equal(auth.success, true, 'emulator administrator should authenticate');
