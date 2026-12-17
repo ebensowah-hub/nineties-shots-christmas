@@ -438,6 +438,51 @@ async function main() {
     const concurrentClient = await database.getClients('concurrent-ledger@example.invalid');
     assert.equal(concurrentClient[0].totalRevenue, 15, 'client revenue must reconcile after concurrent booking updates');
 
+    // A matching email and phone must never silently combine two different
+    // client records. Both public inquiry intake and admin booking creation
+    // must fail closed without creating or changing client records.
+    const identityClientA = await database.createInquiry({
+      fullName: 'Identity Client A',
+      email: 'identity-a@example.invalid',
+      phoneOrWhatsapp: '+233200000101',
+      shootType: 'Portrait',
+      message: 'Identity conflict fixture A'
+    });
+    const identityClientB = await database.createInquiry({
+      fullName: 'Identity Client B',
+      email: 'identity-b@example.invalid',
+      phoneOrWhatsapp: '+233200000102',
+      shootType: 'Portrait',
+      message: 'Identity conflict fixture B'
+    });
+    const identityClientsBefore = await database.getClients();
+    await assert.rejects(
+      () => database.createInquiry({
+        fullName: 'Must Not Be Merged',
+        email: 'identity-a@example.invalid',
+        phoneOrWhatsapp: '+233200000102',
+        shootType: 'Portrait',
+        message: 'Email belongs to A; phone belongs to B'
+      }),
+      (error: any) => error?.code === 'CLIENT_IDENTITY_CONFLICT'
+    );
+    await assert.rejects(
+      () => database.createBooking({
+        clientName: 'Must Not Be Merged',
+        clientEmail: 'identity-a@example.invalid',
+        clientPhone: '+233200000102',
+        serviceTitle: 'Identity conflict test',
+        date: '2026-12-30',
+        quoteAmount: 100
+      }, 'ci-test'),
+      (error: any) => error?.code === 'CLIENT_IDENTITY_CONFLICT'
+    );
+    const identityClientsAfter = await database.getClients();
+    assert.equal(identityClientsAfter.length, identityClientsBefore.length, 'identity conflict must not create or merge client records');
+    assert.equal((await database.getInquiries()).filter(item => item.email === 'identity-a@example.invalid' && item.phone === '+233200000102').length, 0, 'conflicting inquiry must not be stored');
+    assert.equal((await database.getBookings()).filter(item => item.clientEmail === 'identity-a@example.invalid' && item.clientPhone === '+233200000102').length, 0, 'conflicting booking must not be stored');
+    assert.ok(identityClientA.clientId !== identityClientB.clientId, 'identity fixtures must represent separate clients');
+
     const inquiryForAudit = await database.createInquiry({
       fullName: 'Inquiry Atomicity Test',
       email: 'inquiry-atomicity@example.invalid',
