@@ -222,6 +222,10 @@ async function startServer() {
       const items = await db.getPortfolio(false);
       res.json(items);
     } catch (err: any) {
+      if (err?.code === 'STORAGE_UNAVAILABLE') {
+        res.status(503).json({ error: 'STORAGE_UNAVAILABLE', message: 'Portfolio data is temporarily unavailable. Please try again shortly.' });
+        return;
+      }
       res.status(500).json({ error: 'Failed to load portfolio' });
     }
   });
@@ -232,6 +236,10 @@ async function startServer() {
       const services = await db.getServices(false);
       res.json(services);
     } catch (err: any) {
+      if (err?.code === 'STORAGE_UNAVAILABLE') {
+        res.status(503).json({ error: 'STORAGE_UNAVAILABLE', message: 'Service information is temporarily unavailable. Please try again shortly.' });
+        return;
+      }
       res.status(500).json({ error: 'Failed to load services' });
     }
   });
@@ -274,6 +282,10 @@ async function startServer() {
       });
     } catch (err: any) {
       console.error('Error submitting inquiry:', err);
+      if (err?.code === 'STORAGE_UNAVAILABLE') {
+        res.status(503).json({ error: 'STORAGE_UNAVAILABLE', message: 'Your inquiry could not be saved because durable storage is temporarily unavailable. Please try again shortly.' });
+        return;
+      }
       res.status(500).json({ error: 'Internal server error while processing inquiry.' });
     }
   });
