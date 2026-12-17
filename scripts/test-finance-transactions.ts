@@ -12,14 +12,34 @@ const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nineties-finance-test-'))
 process.env.DB_FILE_PATH = path.join(tempDir, 'db.json');
 
 async function main() {
-  const [{ Database }, firebaseApp] = await Promise.all([
+  const [{ Database }, firebaseApp, httpErrors] = await Promise.all([
     import('../src/server/db'),
-    import('firebase-admin/app')
+    import('firebase-admin/app'),
+    import('../src/server/httpErrors')
   ]);
   const database = new Database();
   try {
     await database.init();
     assert.equal(await database.isHealthy(), true, 'Firestore emulator should be healthy');
+
+    const storageErrorResponse: any = {
+      statusCode: 0,
+      body: null,
+      status(code: number) { this.statusCode = code; return this; },
+      json(body: unknown) { this.body = body; return this; }
+    };
+    httpErrors.sendStorageAwareError(storageErrorResponse, { code: 'STORAGE_UNAVAILABLE' }, 'fallback');
+    assert.equal(storageErrorResponse.statusCode, 503, 'storage failures must map to HTTP 503');
+    assert.equal(storageErrorResponse.body.error, 'STORAGE_UNAVAILABLE');
+    const genericErrorResponse: any = {
+      statusCode: 0,
+      body: null,
+      status(code: number) { this.statusCode = code; return this; },
+      json(body: unknown) { this.body = body; return this; }
+    };
+    httpErrors.sendStorageAwareError(genericErrorResponse, new Error('unexpected'), 'fallback');
+    assert.equal(genericErrorResponse.statusCode, 500, 'unexpected failures must remain HTTP 500');
+
 
     // A failed conversion must not persist a newly-created client outside the
     // booking transaction.
