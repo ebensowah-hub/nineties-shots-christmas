@@ -287,7 +287,71 @@ async function main() {
     assert.equal(resetAuth.success, true, 'CLI password reset must update the configured administrator');
     await database.deleteSession(resetAuth.token!);
 
+    // Service CRUD, settings, conversion history and audit entries must
+    // remain consistent in the production-style Firestore transaction path.
+    const nestedService = await database.addService({
+      title: 'Nested Array Sanitizer Test',
+      highlights: [{ label: 'cleaned', optionalValue: undefined }]
+    } as any, 'ci-test');
+    const storedNestedService = (await database.getServices(true)).find(item => item.id === nestedService.id) as any;
+    assert.deepEqual(storedNestedService.highlights, [{ label: 'cleaned' }], 'undefined object properties inside arrays must be removed before Firestore writes');
+    const updatedService = await database.updateService(nestedService.id, { tagline: 'Updated transactionally' }, 'ci-test');
+    assert.equal(updatedService?.tagline, 'Updated transactionally');
+    assert.equal(await database.deleteService(nestedService.id, 'ci-test'), true);
+
+    const settingsBefore = await database.getSettings();
+    const updatedSettings = await database.updateSettings({ tagline: 'Transaction audit test' }, 'ci-test');
+    assert.equal(updatedSettings.tagline, 'Transaction audit test');
+    await database.updateSettings({ tagline: settingsBefore.tagline }, 'ci-test');
+
+    await database.addConversionRecord({
+      originalAmount: 10,
+      originalCurrency: 'USD',
+      exchangeRate: 12,
+      convertedAmount: 120,
+      convertedCurrency: 'GHS',
+      rateType: 'manual',
+      provider: 'transaction-test',
+      convertedAt: new Date().toISOString()
+    }, 'ci-test');
+    assert.equal((await database.getConversionHistory()).length, 1);
+
+    // Seed more than Firestore's 500-write batch ceiling. The clear operation
+    // must delete in bounded, individually audited chunks.
+    const firestore = (database as any).firestore;
+    for (let offset = 0; offset < 501; offset += 400) {
+      const batch = firestore.batch();
+      for (let index = offset; index < Math.min(offset + 400, 501); index++) {
+        batch.set(firestore.collection('conversionHistory').doc(`bulk-clear-test-${index}`), {
+          id: `bulk-clear-test-${index}`,
+          originalAmount: 1,
+          originalCurrency: 'USD',
+          exchangeRate: 12,
+          convertedAmount: 12,
+          convertedCurrency: 'GHS',
+          rateType: 'manual',
+          provider: 'bulk-clear-test',
+          convertedAt: new Date().toISOString()
+        });
+      }
+      await batch.commit();
+    }
+    assert.equal(await database.clearConversionHistory('ci-test'), true);
+    assert.equal((await database.getConversionHistory(1000)).length, 0, 'clear must remove more than 500 conversion records');
+
+    // In strict mode, analytics must not silently report success when durable
+    // storage is unavailable.
+    (database as any).firestoreAvailable = false;
+    await assert.rejects(
+      () => database.recordAnalyticsEvent({ eventType: 'page_view', path: '/test' }),
+      (error: any) => error?.code === 'STORAGE_UNAVAILABLE'
+    );
+    (database as any).firestoreAvailable = true;
+
     const auditLogs = await database.getAuditLogs();
+    for (const action of ['Service Added', 'Service Updated', 'Service Deleted', 'Settings Updated', 'Currency Converted', 'Conversion History Clear Batch', 'Conversion History Cleared']) {
+      assert.ok(auditLogs.some(log => log.action === action), 'missing transactional audit record: ' + action);
+    }
     for (const action of ['Booking Created', 'Booking Updated', 'Booking Deleted', 'Expense Created', 'Expense Updated', 'Expense Deleted', 'Inquiry Status Changed', 'Inquiry Deleted', 'Client Profile Updated', 'Password Changed', 'Revoke All Sessions', 'Admin Password Reset']) {
       assert.ok(auditLogs.some(log => log.action === action), 'missing transactional audit record: ' + action);
     }
