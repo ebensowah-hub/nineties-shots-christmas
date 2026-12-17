@@ -2170,6 +2170,40 @@ class Database {
   }
 
   public async updateExpense(id: string, updates: Partial<Expense>, adminUsername: string): Promise<Expense | null> {
+    if (isStrictStorageMode()) {
+      return this.runProductionTransaction(async (transaction, firestore) => {
+        const ref = firestore.collection('expenses').doc(id);
+        const snap = await transaction.get(ref);
+        if (!snap.exists) return null;
+        const expense = snap.data() as Expense;
+        if (updates.amount !== undefined) expense.amount = roundNonNegativeMoney(updates.amount, 'Expense amount');
+        if (updates.date !== undefined) {
+          if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(updates.date)) {
+            const error: any = new Error('Expense date must use YYYY-MM-DD format.');
+            error.code = 'INVALID_FINANCIAL_VALUE';
+            throw error;
+          }
+          expense.date = updates.date;
+        }
+        if (updates.category !== undefined) expense.category = String(updates.category);
+        if (updates.description !== undefined) expense.description = String(updates.description).trim();
+        if (updates.paymentMethod !== undefined) expense.paymentMethod = String(updates.paymentMethod);
+        if (updates.receiptRef !== undefined) expense.receiptRef = updates.receiptRef ? String(updates.receiptRef).trim() : undefined;
+        if (updates.notes !== undefined) expense.notes = updates.notes ? String(updates.notes).trim() : undefined;
+        if (expense.amount <= 0 || !expense.description) {
+          const error: any = new Error('Expense amount must be greater than zero and description is required.');
+          error.code = 'INVALID_FINANCIAL_VALUE';
+          throw error;
+        }
+        expense.updatedAt = new Date().toISOString();
+        const audit = this.buildAuditLog('Expense Updated', adminUsername, 'expense', expense.id,
+          'Updated expense ' + expense.id + ' (GH₵' + expense.amount.toFixed(2) + ' - ' + expense.category + ')');
+        transaction.set(ref, sanitizeForFirestore(expense));
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+        return expense;
+      });
+    }
+
     const db = this.getDB();
     const ref = db.collection('expenses').doc(id);
     const snap = await ref.get();
@@ -2178,7 +2212,7 @@ class Database {
     const expense = snap.data() as Expense;
 
     if (updates.amount !== undefined) {
-      expense.amount = Math.max(0, Math.round(Number(updates.amount || 0) * 100) / 100);
+      expense.amount = roundNonNegativeMoney(updates.amount, 'Expense amount');
     }
     if (updates.date && /^\d{4}-\d{2}-\d{2}$/.test(updates.date)) {
       expense.date = updates.date;
