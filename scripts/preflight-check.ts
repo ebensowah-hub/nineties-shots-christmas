@@ -100,7 +100,8 @@ async function runPreflight() {
       PATH: process.env.PATH || '',
       HOME: process.env.HOME || '',
       PORT: String(TEST_PORT),
-      NODE_ENV: 'production',
+      NODE_ENV: 'test',
+      SERVE_BUILT_FRONTEND: 'true',
       DATA_DIR_PATH: testDataDir
     }
   });
