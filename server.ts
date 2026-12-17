@@ -6,8 +6,15 @@ import { createServer as createViteServer } from 'vite';
 import { db } from './src/server/db';
 import { sendStorageAwareError } from './src/server/httpErrors';
 import { createCorsMiddleware } from './src/server/cors';
-import { AdminUser } from './src/types';
+import { AdminUser, AnalyticsEvent } from './src/types';
 import { createPublicRateLimiter, readBoundedString } from './src/server/publicProtection';
+
+const inquiryRateLimit = createPublicRateLimiter(
+  5, 15 * 60 * 1000, 'Too many inquiries from this network. Please try again later.'
+);
+const analyticsRateLimit = createPublicRateLimiter(
+  60, 60 * 1000, 'Too many analytics events from this network. Please try again shortly.'
+);
 import { uploadPortfolioImage, MAX_FILE_SIZE_BYTES, checkStorageStatus } from './src/server/storageService';
 import {
   getLiveRateToGHS,
@@ -331,18 +338,43 @@ async function startServer() {
         return;
       }
       const eventType = readBoundedString(req.body.eventType, 'Event type', 64, true);
+      const allowedEventTypes: AnalyticsEvent['eventType'][] = [
+        'page_view', 'portfolio_view', 'portfolio_open', 'category_select', 'booking_start',
+        'booking_submit', 'whatsapp_click', 'phone_click', 'instagram_click', 'tiktok_click', 'service_inquiry'
+      ];
+      if (!allowedEventTypes.includes(eventType as AnalyticsEvent['eventType'])) {
+        res.status(400).json({ error: 'VALIDATION_FAILED', message: 'Unsupported analytics event type.' });
+        return;
+      }
       const eventPath = readBoundedString(req.body.path, 'Event path', 300);
       const target = readBoundedString(req.body.target, 'Event target', 150);
-      const metadata = req.body.metadata ?? {};
-      if (typeof metadata !== 'object' || metadata === null || Array.isArray(metadata)) {
+      const rawMetadata = req.body.metadata ?? {};
+      if (typeof rawMetadata !== 'object' || rawMetadata === null || Array.isArray(rawMetadata)) {
         res.status(400).json({ error: 'VALIDATION_FAILED', message: 'Event metadata must be an object.' });
         return;
+      }
+      const metadata: Record<string, string | number> = {};
+      const entries = Object.entries(rawMetadata as Record<string, unknown>);
+      if (entries.length > 30) {
+        res.status(400).json({ error: 'VALIDATION_FAILED', message: 'Event metadata contains too many fields.' });
+        return;
+      }
+      for (const [key, value] of entries) {
+        if (!key || key.length > 64 || !(typeof value === 'string' || (typeof value === 'number' && Number.isFinite(value)))) {
+          res.status(400).json({ error: 'VALIDATION_FAILED', message: 'Event metadata contains an unsupported field.' });
+          return;
+        }
+        if (typeof value === 'string' && value.length > 500) {
+          res.status(400).json({ error: 'VALIDATION_FAILED', message: 'Event metadata field is too long.' });
+          return;
+        }
+        metadata[key] = value;
       }
       if (Buffer.byteLength(JSON.stringify(metadata), 'utf8') > 4096) {
         res.status(400).json({ error: 'VALIDATION_FAILED', message: 'Event metadata is too large.' });
         return;
       }
-      await db.recordAnalyticsEvent({ eventType, path: eventPath, target, metadata });
+      await db.recordAnalyticsEvent({ eventType: eventType as AnalyticsEvent['eventType'], path: eventPath, target, metadata });
       res.json({ success: true });
     } catch (err: any) {
       if (err instanceof Error && / is (required|too long|must be text)\./.test(err.message)) {
