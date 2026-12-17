@@ -907,6 +907,33 @@ export class Database {
     username: string,
     plainPassword: string
   ): Promise<{ success: boolean; user?: AdminUser; token?: string; error?: string }> {
+    if (isStrictStorageMode()) {
+      const token = crypto.randomBytes(32).toString('hex');
+      const createdAt = new Date().toISOString();
+      const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+      return this.runProductionTransaction(async (transaction, firestore) => {
+        const adminSnaps = await transaction.get(firestore.collection('adminUsers'));
+        const adminDoc = adminSnaps.docs.find((doc: any) =>
+          String(doc.data().username || '').toLowerCase() === username.trim().toLowerCase()
+        );
+        if (!adminDoc) return { success: false, error: 'Invalid credentials' };
+        const admin = adminDoc.data() as StoredAdminUser;
+        if (!bcrypt.compareSync(plainPassword, admin.passwordHash)) {
+          return { success: false, error: 'Invalid credentials' };
+        }
+        const session: Session = { token, userId: admin.id, username: admin.username, createdAt, expiresAt };
+        const audit = this.buildAuditLog('Admin Login', admin.username, 'auth', admin.id, 'Successful administrator login');
+        transaction.set(firestore.collection('sessions').doc(token), sanitizeForFirestore(session));
+        transaction.update(adminDoc.ref, { lastLoginAt: createdAt });
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+        const { passwordHash: _, ...safeUser } = admin;
+        return {
+          success: true,
+          user: { ...safeUser, mustChangePassword: Boolean(admin.mustChangePassword) },
+          token
+        };
+      });
+    }
     const db = this.getDB();
     const adminSnaps = await db.collection('adminUsers').get();
     const admins = adminSnaps.docs.map(d => d.data() as StoredAdminUser);
