@@ -3428,18 +3428,23 @@ export class Database {
     let totalDeposits = 0;
     let totalFinal = 0;
     let totalAdditional = 0;
+    let refundedTotal = 0;
 
     for (const b of allBookings) {
       const isCancelled = b.bookingStatus === 'Cancelled';
       const paid = Number(b.totalPaid || 0);
-      if (isCancelled && paid === 0) continue;
+      const refund = Number(b.refundAmount || 0);
+      if (isCancelled && paid === 0 && refund === 0) continue;
 
       const bookingDateStr = b.date || (b.createdAt ? b.createdAt.split('T')[0] : '');
       if (!isDateInRange(bookingDateStr, startDate, endDate)) continue;
 
+      // Components are intentionally gross payment amounts. Refunds are exposed
+      // separately so gross components can be reconciled to net collections.
       totalDeposits += Number(b.depositAmount || 0);
       totalFinal += Number(b.finalPayment || 0);
       totalAdditional += Number(b.additionalPayment || 0);
+      refundedTotal += refund;
     }
     const totalCollected = totalDeposits + totalFinal + totalAdditional;
 
@@ -3470,7 +3475,8 @@ export class Database {
       revenueByService,
       expensesByCategory,
       paidVsOutstanding,
-      incomeComponents
+      incomeComponents,
+      refundedTotal: Math.round(refundedTotal * 100) / 100
     };
   }
 
