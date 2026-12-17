@@ -222,12 +222,27 @@ async function main() {
     assert.equal(clientsAfterDelete[0].completedShootsCount, 1);
     assert.equal(clientsAfterDelete[0].totalRevenue, 60);
 
+    const inquiryForAudit = await database.createInquiry({
+      fullName: 'Inquiry Atomicity Test',
+      email: 'inquiry-atomicity@example.invalid',
+      phoneOrWhatsapp: '+233200000088',
+      shootType: 'Lifestyle',
+      preferredDate: '2026-12-28',
+      location: 'Accra',
+      budgetRange: 'GH₵200',
+      message: 'Atomic inquiry update/delete test'
+    });
+    const updatedInquiry = await database.updateInquiry(inquiryForAudit.id, { notes: 'Reviewed by admin' } as any, 'ci-test');
+    assert.equal(updatedInquiry?.notes, 'Reviewed by admin');
+    assert.equal(await database.deleteInquiry(inquiryForAudit.id, 'ci-test'), true);
+    assert.equal(await database.getInquiryById(inquiryForAudit.id), null);
+
     const auditLogs = await database.getAuditLogs();
-    for (const action of ['Booking Created', 'Booking Updated', 'Booking Deleted', 'Expense Created', 'Expense Updated', 'Expense Deleted']) {
+    for (const action of ['Booking Created', 'Booking Updated', 'Booking Deleted', 'Expense Created', 'Expense Updated', 'Expense Deleted', 'Inquiry Updated', 'Inquiry Deleted']) {
       assert.ok(auditLogs.some(log => log.action === action), 'missing transactional audit record: ' + action);
     }
 
-    console.log('Firestore transaction tests passed: booking create/update/delete, duplicate conversion protection, client ledger reconciliation, expense CRUD, audit atomicity, and invalid refund rollback.');
+    console.log('Firestore transaction tests passed: booking create/update/delete, duplicate conversion protection, client ledger reconciliation, expense CRUD, inquiry update/delete atomicity, audit atomicity, and invalid refund rollback.');
   } finally {
     await Promise.all(firebaseApp.getApps().map((app: any) => firebaseApp.deleteApp(app)));
     fs.rmSync(tempDir, { recursive: true, force: true });
