@@ -38,6 +38,10 @@ function sendOperationError(res: Response, err: any, fallbackMessage: string): v
     res.status(409).json({ error: 'INQUIRY_ALREADY_CONVERTED', message: err.message || 'This inquiry has already been converted.' });
     return;
   }
+  if (code === 'FINANCIAL_RECORD_LOCKED') {
+    res.status(409).json({ error: 'FINANCIAL_RECORD_LOCKED', message: err.message || 'This booking has financial history and cannot be deleted.' });
+    return;
+  }
   if (code === 'RECORD_NOT_FOUND') {
     res.status(409).json({ error: 'RELATED_RECORD_MISSING', message: err.message || 'A related record is missing; no changes were accepted.' });
     return;
