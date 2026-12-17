@@ -44,6 +44,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git ls-remote "https://x-access-token:${GH_TOKEN}@github.com/ebensowah-hub/nineties-shots-christmas.git" 'refs/heads/*' 'refs/tags/*' | awk '{print $2 " " $1}' | sort > christmas-refs.txt
+          git ls-remote "https://x-access-token:${GH_TOKEN}@github.com/ebensowah-hub/nineties-shots-christmas.git" 'refs/heads/*' 'refs/tags/*' | awk '{print $2 " " $1}' | grep -v '^refs/heads/migration-control ' | sort > christmas-refs.txt
           diff -u source-refs.txt christmas-refs.txt
-          echo "Christmas repository refs match the verified backup."
+          echo "All backup refs match. The migration-control branch is intentionally retained."
