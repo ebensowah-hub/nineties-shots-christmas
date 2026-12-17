@@ -115,6 +115,17 @@ function roundNonNegativeMoney(value: unknown, fieldName: string, defaultValue: 
   return Math.round((amount + Number.EPSILON) * 100) / 100;
 }
 
+function normalizeExchangeRate(value: unknown): number | undefined {
+  if (value === undefined || value === null || value === '') return undefined;
+  const rate = Number(value);
+  if (!Number.isFinite(rate) || rate <= 0 || rate > 1_000_000_000) {
+    const error: any = new Error('Exchange rate must be a finite positive number no greater than 1,000,000,000.');
+    error.code = 'INVALID_FINANCIAL_VALUE';
+    throw error;
+  }
+  return Math.round(rate * 10000) / 10000;
+}
+
 function isValidDateOnly(value: string): boolean {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const parsed = new Date(value + 'T00:00:00.000Z');
@@ -1242,16 +1253,7 @@ export class Database {
     }
     const originalAmount = data.originalAmount !== undefined && data.originalAmount !== null
       ? roundNonNegativeMoney(data.originalAmount, 'Original amount') : undefined;
-    let exchangeRate: number | undefined;
-    if (data.exchangeRate !== undefined && data.exchangeRate !== null) {
-      exchangeRate = Number(data.exchangeRate);
-      if (!Number.isFinite(exchangeRate) || exchangeRate <= 0) {
-        const error: any = new Error('Exchange rate must be a finite positive number.');
-        error.code = 'INVALID_FINANCIAL_VALUE';
-        throw error;
-      }
-      exchangeRate = Math.round(exchangeRate * 10000) / 10000;
-    }
+    const exchangeRate = normalizeExchangeRate(data.exchangeRate);
 
     const client = await this.findOrCreateClient(
       data.clientName || 'Client',
@@ -1434,7 +1436,15 @@ export class Database {
           error.code = 'INVALID_FINANCIAL_VALUE';
           throw error;
         }
-        const quote = roundNonNegativeMoney(merged.quoteAmount, 'Quote amount');
+        if (merged.originalAmount !== undefined && merged.originalAmount !== null) {
+          merged.originalAmount = roundNonNegativeMoney(merged.originalAmount, 'Original amount');
+        }
+        merged.exchangeRate = normalizeExchangeRate(merged.exchangeRate);
+        if (merged.originalAmount !== undefined && merged.originalAmount !== null) {
+      merged.originalAmount = roundNonNegativeMoney(merged.originalAmount, 'Original amount');
+    }
+    merged.exchangeRate = normalizeExchangeRate(merged.exchangeRate);
+    const quote = roundNonNegativeMoney(merged.quoteAmount, 'Quote amount');
         const deposit = roundNonNegativeMoney(merged.depositAmount, 'Deposit amount');
         const additional = roundNonNegativeMoney(merged.additionalPayment, 'Additional payment');
         const finalP = roundNonNegativeMoney(merged.finalPayment, 'Final payment');
