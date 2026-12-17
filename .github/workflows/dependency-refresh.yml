@@ -29,6 +29,8 @@ jobs:
           npm audit fix || true
           bun install
           bun update
+          bun audit fix || true
+          bun audit
           bun install --frozen-lockfile
       - name: Report remaining advisories
         run: |
