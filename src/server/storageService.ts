@@ -196,7 +196,7 @@ export function validateImageBuffer(buffer: Buffer, claimedMime?: string): Valid
 
 /**
  * Resolves configuration parameters for Cloudinary.
- * The API key and API secret are read strictly from server-side environment variables.
+ * Cloud name, API key, and API secret are read strictly from server-side environment variables.
  * Credentials are never hardcoded and never exposed to the client.
  */
 export function getCloudinaryConfig(): {
