@@ -104,6 +104,43 @@ function generateReference(prefix: string = 'NS'): string {
   return `${prefix}-${randomNum}`;
 }
 
+function roundNonNegativeMoney(value: unknown, fieldName: string, defaultValue: number = 0): number {
+  if (value === undefined || value === null || value === '') return defaultValue;
+  const amount = Number(value);
+  if (!Number.isFinite(amount) || amount < 0 || amount > 1_000_000_000_000) {
+    const error: any = new Error(fieldName + ' must be a finite, non-negative amount.');
+    error.code = 'INVALID_FINANCIAL_VALUE';
+    throw error;
+  }
+  return Math.round((amount + Number.EPSILON) * 100) / 100;
+}
+
+function normalizeExchangeRate(value: unknown): number | undefined {
+  if (value === undefined || value === null || value === '') return undefined;
+  const rate = Number(value);
+  if (!Number.isFinite(rate) || rate <= 0 || rate > 1_000_000_000) {
+    const error: any = new Error('Exchange rate must be a finite positive number no greater than 1,000,000,000.');
+    error.code = 'INVALID_FINANCIAL_VALUE';
+    throw error;
+  }
+  return Math.round(rate * 10000) / 10000;
+}
+
+function isValidDateOnly(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(value + 'T00:00:00.000Z');
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
+function derivePaymentStatus(quote: number, collected: number, refund: number, deposit: number): PaymentStatus {
+  const netPaid = Math.max(0, Math.round((collected - refund + Number.EPSILON) * 100) / 100);
+  if (quote <= 0) return 'Not Set';
+  if (refund > 0 && netPaid === 0) return 'Refunded';
+  if (netPaid >= quote) return 'Paid';
+  if (netPaid > 0) return netPaid === deposit ? 'Deposit Paid' : 'Partially Paid';
+  return 'Unpaid';
+}
+
 export function resolveDateFilter(
   timeRange: string = 'all',
   customStart?: string,
@@ -188,7 +225,7 @@ function getDefaultSettings(): DatabaseSchema['settings'] {
   };
 }
 
-class Database {
+export class Database {
   private firestore: Firestore | null = null;
   private app: adminApp.App | null = null;
   private initialized: boolean = false;
@@ -233,6 +270,47 @@ class Database {
       this.dbFilePath = path.join(dataDir, 'ninetiesshots_db.json');
     }
     return this.dbFilePath;
+  }
+
+  private async runProductionTransaction<T>(
+    operation: (transaction: any, firestore: Firestore) => Promise<T>
+  ): Promise<T> {
+    if (!isStrictStorageMode()) {
+      throw new Error('Production transaction helper cannot be used outside strict storage mode.');
+    }
+    if (!this.firestore || !this.firestoreAvailable) {
+      const unavailable: any = new Error('Durable Firestore storage is unavailable; financial operation was not committed.');
+      unavailable.code = 'STORAGE_UNAVAILABLE';
+      throw unavailable;
+    }
+    try {
+      return await this.firestore.runTransaction(async (transaction) => operation(transaction, this.firestore!));
+    } catch (err: any) {
+      if (['INVALID_FINANCIAL_VALUE', 'DUPLICATE_CONVERSION', 'RECORD_NOT_FOUND'].includes(err?.code)) {
+        throw err;
+      }
+      const unavailable: any = new Error('Firestore transaction failed; the financial operation was not committed.');
+      unavailable.code = 'STORAGE_UNAVAILABLE';
+      throw unavailable;
+    }
+  }
+
+  private buildAuditLog(
+    action: string,
+    adminUsername: string,
+    recordType: AuditLog['recordType'],
+    recordId: string | undefined,
+    details: string
+  ): AuditLog {
+    return {
+      id: 'log_' + Date.now() + '_' + crypto.randomBytes(4).toString('hex'),
+      action,
+      adminUsername,
+      recordType,
+      recordId: recordId || undefined,
+      details,
+      timestamp: new Date().toISOString()
+    };
   }
 
   private saveLocalStore(): void {
@@ -1146,27 +1224,42 @@ class Database {
   // ==================== BOOKINGS ====================
   public async createBooking(data: Partial<Booking>, adminUsername: string): Promise<Booking> {
     const db = this.getDB();
+    const bookingRef = generateReference('NS');
+    const quote = roundNonNegativeMoney(data.quoteAmount, 'Quote amount');
+    const deposit = roundNonNegativeMoney(data.depositAmount, 'Deposit amount');
+    const additional = roundNonNegativeMoney(data.additionalPayment, 'Additional payment');
+    const finalP = roundNonNegativeMoney(data.finalPayment, 'Final payment');
+    const refund = roundNonNegativeMoney(data.refundAmount, 'Refund amount');
+    const collected = Math.round((deposit + additional + finalP + Number.EPSILON) * 100) / 100;
+    if (refund > collected) {
+      const error: any = new Error('Refund amount cannot exceed the total amount collected.');
+      error.code = 'INVALID_FINANCIAL_VALUE';
+      throw error;
+    }
+    const totalPaid = Math.max(0, Math.round((collected - refund + Number.EPSILON) * 100) / 100);
+    const paymentStatus: PaymentStatus = derivePaymentStatus(quote, collected, refund, deposit);
+    const allowedBookingStatuses: BookingStatus[] = ['Inquiry', 'Quoted', 'Awaiting Deposit', 'Confirmed', 'In Progress', 'Completed', 'Cancelled'];
+    if (data.bookingStatus && !allowedBookingStatuses.includes(data.bookingStatus)) {
+      const error: any = new Error('Invalid booking status.');
+      error.code = 'INVALID_FINANCIAL_VALUE';
+      throw error;
+    }
+    const bookingStatus: BookingStatus = data.bookingStatus || 'Confirmed';
+    const bookingDate = data.date || new Date().toISOString().split('T')[0];
+    if (!isValidDateOnly(bookingDate)) {
+      const error: any = new Error('Booking date must be a valid YYYY-MM-DD date.');
+      error.code = 'INVALID_FINANCIAL_VALUE';
+      throw error;
+    }
+    const originalAmount = data.originalAmount !== undefined && data.originalAmount !== null
+      ? roundNonNegativeMoney(data.originalAmount, 'Original amount') : undefined;
+    const exchangeRate = normalizeExchangeRate(data.exchangeRate);
+
     const client = await this.findOrCreateClient(
       data.clientName || 'Client',
       data.clientEmail || '',
       data.clientPhone || ''
     );
-
-    const bookingRef = generateReference('NS');
-    const quote = Math.max(0, Math.round(Number(data.quoteAmount || 0) * 100) / 100);
-    const deposit = Math.max(0, Math.round(Number(data.depositAmount || 0) * 100) / 100);
-    const additional = Math.max(0, Math.round(Number(data.additionalPayment || 0) * 100) / 100);
-    const finalP = Math.max(0, Math.round(Number(data.finalPayment || 0) * 100) / 100);
-    const refund = Math.max(0, Math.round(Number(data.refundAmount || 0) * 100) / 100);
-    const totalPaid = Math.max(0, (deposit + additional + finalP) - refund);
-
-    let paymentStatus: PaymentStatus = 'Not Set';
-    if (quote > 0) {
-      if (refund > 0 && totalPaid === 0) paymentStatus = 'Refunded';
-      else if (totalPaid >= quote) paymentStatus = 'Paid';
-      else if (totalPaid > 0) paymentStatus = totalPaid === deposit ? 'Deposit Paid' : 'Partially Paid';
-      else paymentStatus = 'Unpaid';
-    }
 
     const booking: Booking = {
       id: `bk_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
@@ -1177,13 +1270,13 @@ class Database {
       clientPhone: (data.clientPhone || client.phone).trim(),
       serviceId: data.serviceId || '',
       serviceTitle: data.serviceTitle || 'Editorial Shoot',
-      date: data.date || new Date().toISOString().split('T')[0],
+      date: bookingDate,
       time: data.time || '10:00 AM',
       location: data.location || 'Studio',
       quoteAmount: quote,
-      originalAmount: data.originalAmount !== undefined ? Number(data.originalAmount) : (data.originalCurrency && data.originalCurrency !== 'GHS' ? Number(data.originalAmount) : undefined),
+      originalAmount,
       originalCurrency: data.originalCurrency ? String(data.originalCurrency).toUpperCase() : undefined,
-      exchangeRate: data.exchangeRate !== undefined ? Number(data.exchangeRate) : undefined,
+      exchangeRate,
       rateType: data.rateType || (data.exchangeRate ? 'live' : undefined),
       convertedAt: data.convertedAt || (data.originalCurrency && data.originalCurrency !== 'GHS' ? new Date().toISOString() : undefined),
       depositAmount: deposit,
@@ -1192,13 +1285,68 @@ class Database {
       refundAmount: refund,
       totalPaid,
       flaggedOverpayment: quote > 0 && totalPaid > quote,
-      paymentStatus: data.paymentStatus || paymentStatus,
-      bookingStatus: data.bookingStatus || 'Confirmed',
+      paymentStatus,
+      bookingStatus,
       notes: data.notes || '',
       inquiryId: data.inquiryId || null,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString()
     };
+
+    if (isStrictStorageMode()) {
+      return this.runProductionTransaction(async (transaction, firestore) => {
+        const clientRef = firestore.collection('clients').doc(client.id);
+        const clientSnap = await transaction.get(clientRef);
+        if (!clientSnap.exists) {
+          const error: any = new Error('Associated client record is missing; booking was not committed.');
+          error.code = 'RECORD_NOT_FOUND';
+          throw error;
+        }
+
+        let inquiryRef: any = null;
+        let inquirySnap: any = null;
+        if (data.inquiryId) {
+          inquiryRef = firestore.collection('inquiries').doc(data.inquiryId);
+          inquirySnap = await transaction.get(inquiryRef);
+          if (!inquirySnap.exists) {
+            const error: any = new Error('Source inquiry no longer exists; booking was not committed.');
+            error.code = 'RECORD_NOT_FOUND';
+            throw error;
+          }
+          const sourceInquiry = inquirySnap.data() as Inquiry;
+          const existingConversions = await transaction.get(
+            firestore.collection('bookings').where('inquiryId', '==', data.inquiryId)
+          );
+          if (sourceInquiry.convertedBookingId || !existingConversions.empty) {
+            const error: any = new Error('This inquiry has already been converted into a booking.');
+            error.code = 'DUPLICATE_CONVERSION';
+            throw error;
+          }
+        }
+
+        const currentClient = clientSnap.data() as Client;
+        const now = new Date().toISOString();
+        const audit = this.buildAuditLog(
+          'Booking Created', adminUsername, 'booking', booking.id,
+          'Created booking ' + bookingRef + ' for ' + booking.clientName
+        );
+        transaction.set(firestore.collection('bookings').doc(booking.id), sanitizeForFirestore(booking));
+        transaction.update(clientRef, {
+          bookingsCount: (currentClient.bookingsCount || 0) + 1,
+          completedShootsCount: (currentClient.completedShootsCount || 0) + (booking.bookingStatus === 'Completed' ? 1 : 0),
+          totalRevenue: Math.round(((currentClient.totalRevenue || 0) + totalPaid + Number.EPSILON) * 100) / 100,
+          updatedAt: now
+        });
+        if (inquiryRef) {
+          transaction.update(inquiryRef, {
+            status: 'Confirmed',
+            convertedBookingId: booking.id
+          });
+        }
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+        return booking;
+      });
+    }
 
     await db.collection('bookings').doc(booking.id).set(sanitizeForFirestore(booking));
 
@@ -1253,6 +1401,99 @@ class Database {
   }
 
   public async updateBooking(id: string, updates: Partial<Booking>, adminUsername: string): Promise<Booking | null> {
+    const editableUpdates: Partial<Booking> = {};
+    const editableFields: Array<keyof Booking> = [
+      'serviceId', 'serviceTitle', 'date', 'time', 'location',
+      'quoteAmount', 'originalAmount', 'originalCurrency', 'exchangeRate',
+      'rateType', 'convertedAt', 'depositAmount', 'additionalPayment',
+      'finalPayment', 'refundAmount', 'bookingStatus', 'notes'
+    ];
+    for (const field of editableFields) {
+      if (Object.prototype.hasOwnProperty.call(updates, field)) {
+        (editableUpdates as any)[field] = (updates as any)[field];
+      }
+    }
+
+    if (isStrictStorageMode()) {
+      return this.runProductionTransaction(async (transaction, firestore) => {
+        const bookingRef = firestore.collection('bookings').doc(id);
+        const bookingSnap = await transaction.get(bookingRef);
+        if (!bookingSnap.exists) return null;
+        const booking = bookingSnap.data() as Booking;
+        const merged: Booking = {
+          ...booking, ...editableUpdates,
+          id: booking.id, bookingReference: booking.bookingReference,
+          clientId: booking.clientId, createdAt: booking.createdAt
+        };
+        const allowedBookingStatuses: BookingStatus[] = ['Inquiry', 'Quoted', 'Awaiting Deposit', 'Confirmed', 'In Progress', 'Completed', 'Cancelled'];
+        if (!isValidDateOnly(merged.date)) {
+          const error: any = new Error('Booking date must be a valid YYYY-MM-DD date.');
+          error.code = 'INVALID_FINANCIAL_VALUE';
+          throw error;
+        }
+        if (!allowedBookingStatuses.includes(merged.bookingStatus)) {
+          const error: any = new Error('Invalid booking status.');
+          error.code = 'INVALID_FINANCIAL_VALUE';
+          throw error;
+        }
+        if (merged.originalAmount !== undefined && merged.originalAmount !== null) {
+          merged.originalAmount = roundNonNegativeMoney(merged.originalAmount, 'Original amount');
+        }
+        merged.exchangeRate = normalizeExchangeRate(merged.exchangeRate);
+        if (merged.originalAmount !== undefined && merged.originalAmount !== null) {
+      merged.originalAmount = roundNonNegativeMoney(merged.originalAmount, 'Original amount');
+    }
+    merged.exchangeRate = normalizeExchangeRate(merged.exchangeRate);
+    const quote = roundNonNegativeMoney(merged.quoteAmount, 'Quote amount');
+        const deposit = roundNonNegativeMoney(merged.depositAmount, 'Deposit amount');
+        const additional = roundNonNegativeMoney(merged.additionalPayment, 'Additional payment');
+        const finalP = roundNonNegativeMoney(merged.finalPayment, 'Final payment');
+        const refund = roundNonNegativeMoney(merged.refundAmount, 'Refund amount');
+        const collected = Math.round((deposit + additional + finalP + Number.EPSILON) * 100) / 100;
+        if (refund > collected) {
+          const error: any = new Error('Refund amount cannot exceed the total amount collected.');
+          error.code = 'INVALID_FINANCIAL_VALUE';
+          throw error;
+        }
+        const totalPaid = Math.max(0, Math.round((collected - refund + Number.EPSILON) * 100) / 100);
+        merged.quoteAmount = quote;
+        merged.depositAmount = deposit;
+        merged.additionalPayment = additional;
+        merged.finalPayment = finalP;
+        merged.refundAmount = refund;
+        merged.totalPaid = totalPaid;
+        merged.flaggedOverpayment = quote > 0 && totalPaid > quote;
+        merged.paymentStatus = derivePaymentStatus(quote, collected, refund, deposit);
+        merged.updatedAt = new Date().toISOString();
+
+        let clientRef: any = null;
+        let clientSnap: any = null;
+        if (booking.clientId) {
+          clientRef = firestore.collection('clients').doc(booking.clientId);
+          clientSnap = await transaction.get(clientRef);
+          if (!clientSnap.exists) {
+            const error: any = new Error('Associated client record is missing; booking update was not committed.');
+            error.code = 'RECORD_NOT_FOUND';
+            throw error;
+          }
+        }
+        const audit = this.buildAuditLog('Booking Updated', adminUsername, 'booking', booking.id, 'Updated booking ' + booking.bookingReference);
+        transaction.set(bookingRef, sanitizeForFirestore(merged));
+        if (clientRef && clientSnap) {
+          const client = clientSnap.data() as Client;
+          const completedDelta = (booking.bookingStatus !== 'Completed' && merged.bookingStatus === 'Completed') ? 1
+            : (booking.bookingStatus === 'Completed' && merged.bookingStatus !== 'Completed') ? -1 : 0;
+          transaction.update(clientRef, {
+            totalRevenue: Math.max(0, Math.round(((client.totalRevenue || 0) + (totalPaid - Number(booking.totalPaid || 0)) + Number.EPSILON) * 100) / 100),
+            completedShootsCount: Math.max(0, (client.completedShootsCount || 0) + completedDelta),
+            updatedAt: merged.updatedAt
+          });
+        }
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+        return merged;
+      });
+    }
+
     const db = this.getDB();
     const ref = db.collection('bookings').doc(id);
     const snap = await ref.get();
@@ -1260,17 +1501,41 @@ class Database {
 
     const booking = snap.data() as Booking;
     const oldStatus = booking.bookingStatus;
-    const oldPaid = Number(booking.totalPaid || 0);
+    const oldPaid = Number.isFinite(Number(booking.totalPaid)) ? Number(booking.totalPaid) : 0;
 
-    const merged = { ...booking, ...updates };
+    const merged = {
+      ...booking,
+      ...editableUpdates,
+      id: booking.id,
+      bookingReference: booking.bookingReference,
+      clientId: booking.clientId,
+      createdAt: booking.createdAt
+    };
+    const allowedBookingStatuses: BookingStatus[] = ['Inquiry', 'Quoted', 'Awaiting Deposit', 'Confirmed', 'In Progress', 'Completed', 'Cancelled'];
+    if (!isValidDateOnly(merged.date)) {
+      const error: any = new Error('Booking date must be a valid YYYY-MM-DD date.');
+      error.code = 'INVALID_FINANCIAL_VALUE';
+      throw error;
+    }
+    if (!allowedBookingStatuses.includes(merged.bookingStatus)) {
+      const error: any = new Error('Invalid booking status.');
+      error.code = 'INVALID_FINANCIAL_VALUE';
+      throw error;
+    }
 
     // Recalculate financial breakdown
-    const quote = Math.max(0, Math.round(Number(merged.quoteAmount || 0) * 100) / 100);
-    const deposit = Math.max(0, Math.round(Number(merged.depositAmount || 0) * 100) / 100);
-    const additional = Math.max(0, Math.round(Number(merged.additionalPayment || 0) * 100) / 100);
-    const finalP = Math.max(0, Math.round(Number(merged.finalPayment || 0) * 100) / 100);
-    const refund = Math.max(0, Math.round(Number(merged.refundAmount || 0) * 100) / 100);
-    const totalPaid = Math.max(0, (deposit + additional + finalP) - refund);
+    const quote = roundNonNegativeMoney(merged.quoteAmount, 'Quote amount');
+    const deposit = roundNonNegativeMoney(merged.depositAmount, 'Deposit amount');
+    const additional = roundNonNegativeMoney(merged.additionalPayment, 'Additional payment');
+    const finalP = roundNonNegativeMoney(merged.finalPayment, 'Final payment');
+    const refund = roundNonNegativeMoney(merged.refundAmount, 'Refund amount');
+    const collected = Math.round((deposit + additional + finalP + Number.EPSILON) * 100) / 100;
+    if (refund > collected) {
+      const error: any = new Error('Refund amount cannot exceed the total amount collected.');
+      error.code = 'INVALID_FINANCIAL_VALUE';
+      throw error;
+    }
+    const totalPaid = Math.max(0, Math.round((collected - refund + Number.EPSILON) * 100) / 100);
 
     merged.quoteAmount = quote;
     merged.depositAmount = deposit;
@@ -1280,12 +1545,7 @@ class Database {
     merged.totalPaid = totalPaid;
     merged.flaggedOverpayment = quote > 0 && totalPaid > quote;
 
-    if (!updates.paymentStatus && quote > 0) {
-      if (refund > 0 && totalPaid === 0) merged.paymentStatus = 'Refunded';
-      else if (totalPaid >= quote) merged.paymentStatus = 'Paid';
-      else if (totalPaid > 0) merged.paymentStatus = totalPaid === deposit ? 'Deposit Paid' : 'Partially Paid';
-      else merged.paymentStatus = 'Unpaid';
-    }
+    merged.paymentStatus = derivePaymentStatus(quote, collected, refund, deposit);
 
     merged.updatedAt = new Date().toISOString();
 
@@ -1318,6 +1578,49 @@ class Database {
   }
 
   public async deleteBooking(id: string, adminUsername: string): Promise<boolean> {
+    if (isStrictStorageMode()) {
+      return this.runProductionTransaction(async (transaction, firestore) => {
+        const bookingRef = firestore.collection('bookings').doc(id);
+        const bookingSnap = await transaction.get(bookingRef);
+        if (!bookingSnap.exists) return false;
+        const booking = bookingSnap.data() as Booking;
+
+        let clientRef: any = null;
+        let clientSnap: any = null;
+        let remainingBookings: Booking[] = [];
+        if (booking.clientId) {
+          clientRef = firestore.collection('clients').doc(booking.clientId);
+          clientSnap = await transaction.get(clientRef);
+          if (!clientSnap.exists) {
+            const error: any = new Error('Associated client record is missing; booking deletion was not committed.');
+            error.code = 'RECORD_NOT_FOUND';
+            throw error;
+          }
+          const allBookings = await transaction.get(firestore.collection('bookings'));
+          const client = clientSnap.data() as Client;
+          const clientEmail = (client.email || '').trim().toLowerCase();
+          remainingBookings = allBookings.docs
+            .filter((doc: any) => doc.id !== id)
+            .map((doc: any) => doc.data() as Booking)
+            .filter((item: Booking) => item.clientId === client.id ||
+              (clientEmail && item.clientEmail && item.clientEmail.trim().toLowerCase() === clientEmail));
+        }
+
+        const audit = this.buildAuditLog('Booking Deleted', adminUsername, 'booking', id, 'Deleted booking ' + booking.bookingReference);
+        transaction.delete(bookingRef);
+        if (clientRef && clientSnap) {
+          transaction.update(clientRef, {
+            bookingsCount: remainingBookings.length,
+            completedShootsCount: remainingBookings.filter(item => item.bookingStatus === 'Completed').length,
+            totalRevenue: Math.round((remainingBookings.reduce((sum, item) => sum + Number(item.totalPaid || 0), 0) + Number.EPSILON) * 100) / 100,
+            updatedAt: new Date().toISOString()
+          });
+        }
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+        return true;
+      });
+    }
+
     const db = this.getDB();
     const ref = db.collection('bookings').doc(id);
     const snap = await ref.get();
@@ -1872,6 +2175,49 @@ class Database {
     data: Omit<Expense, 'id' | 'createdAt' | 'updatedAt'>,
     adminUsername: string
   ): Promise<Expense> {
+
+    if (isStrictStorageMode()) {
+      const id = 'exp_' + Date.now() + '_' + crypto.randomBytes(4).toString('hex');
+      const amt = roundNonNegativeMoney(data.amount, 'Expense amount');
+      if (amt <= 0) {
+        const error: any = new Error('Expense amount must be greater than zero.');
+        error.code = 'INVALID_FINANCIAL_VALUE';
+        throw error;
+      }
+      if (!data.description || !data.description.trim()) {
+        const error: any = new Error('Expense description is required.');
+        error.code = 'INVALID_FINANCIAL_VALUE';
+        throw error;
+      }
+      const now = new Date().toISOString();
+      const expenseDate = data.date || now.split('T')[0];
+      if (!isValidDateOnly(expenseDate)) {
+        const error: any = new Error('Expense date must be a valid YYYY-MM-DD date.');
+        error.code = 'INVALID_FINANCIAL_VALUE';
+        throw error;
+      }
+      const expense: Expense = {
+        id,
+        category: data.category || 'Other',
+        amount: amt,
+        date: expenseDate,
+        description: data.description.trim(),
+        paymentMethod: data.paymentMethod || 'Mobile Money',
+        receiptRef: data.receiptRef ? data.receiptRef.trim() : undefined,
+        notes: data.notes ? data.notes.trim() : undefined,
+        createdAt: now,
+        updatedAt: now
+      };
+      await this.runProductionTransaction(async (transaction, firestore) => {
+        const audit = this.buildAuditLog(
+          'Expense Created', adminUsername, 'expense', id,
+          'Recorded expense of GH₵' + amt.toFixed(2) + ' (' + expense.category + ': ' + expense.description + ')'
+        );
+        transaction.set(firestore.collection('expenses').doc(id), sanitizeForFirestore(expense));
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+      });
+      return expense;
+    }
     const db = this.getDB();
     const id = `exp_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
     const amt = Math.max(0, Math.round(Number(data.amount || 0) * 100) / 100);
@@ -1902,6 +2248,40 @@ class Database {
   }
 
   public async updateExpense(id: string, updates: Partial<Expense>, adminUsername: string): Promise<Expense | null> {
+    if (isStrictStorageMode()) {
+      return this.runProductionTransaction(async (transaction, firestore) => {
+        const ref = firestore.collection('expenses').doc(id);
+        const snap = await transaction.get(ref);
+        if (!snap.exists) return null;
+        const expense = snap.data() as Expense;
+        if (updates.amount !== undefined) expense.amount = roundNonNegativeMoney(updates.amount, 'Expense amount');
+        if (updates.date !== undefined) {
+          if (!isValidDateOnly(updates.date)) {
+            const error: any = new Error('Expense date must use YYYY-MM-DD format.');
+            error.code = 'INVALID_FINANCIAL_VALUE';
+            throw error;
+          }
+          expense.date = updates.date;
+        }
+        if (updates.category !== undefined) expense.category = String(updates.category);
+        if (updates.description !== undefined) expense.description = String(updates.description).trim();
+        if (updates.paymentMethod !== undefined) expense.paymentMethod = String(updates.paymentMethod);
+        if (updates.receiptRef !== undefined) expense.receiptRef = updates.receiptRef ? String(updates.receiptRef).trim() : undefined;
+        if (updates.notes !== undefined) expense.notes = updates.notes ? String(updates.notes).trim() : undefined;
+        if (expense.amount <= 0 || !expense.description) {
+          const error: any = new Error('Expense amount must be greater than zero and description is required.');
+          error.code = 'INVALID_FINANCIAL_VALUE';
+          throw error;
+        }
+        expense.updatedAt = new Date().toISOString();
+        const audit = this.buildAuditLog('Expense Updated', adminUsername, 'expense', expense.id,
+          'Updated expense ' + expense.id + ' (GH₵' + expense.amount.toFixed(2) + ' - ' + expense.category + ')');
+        transaction.set(ref, sanitizeForFirestore(expense));
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+        return expense;
+      });
+    }
+
     const db = this.getDB();
     const ref = db.collection('expenses').doc(id);
     const snap = await ref.get();
@@ -1910,9 +2290,19 @@ class Database {
     const expense = snap.data() as Expense;
 
     if (updates.amount !== undefined) {
-      expense.amount = Math.max(0, Math.round(Number(updates.amount || 0) * 100) / 100);
+      expense.amount = roundNonNegativeMoney(updates.amount, 'Expense amount');
+      if (expense.amount <= 0) {
+        const error: any = new Error('Expense amount must be greater than zero.');
+        error.code = 'INVALID_FINANCIAL_VALUE';
+        throw error;
+      }
     }
-    if (updates.date && /^\d{4}-\d{2}-\d{2}$/.test(updates.date)) {
+    if (updates.date !== undefined) {
+      if (!isValidDateOnly(updates.date)) {
+        const error: any = new Error('Expense date must be a valid YYYY-MM-DD date.');
+        error.code = 'INVALID_FINANCIAL_VALUE';
+        throw error;
+      }
       expense.date = updates.date;
     }
     if (updates.category) expense.category = updates.category;
@@ -1936,6 +2326,20 @@ class Database {
   }
 
   public async deleteExpense(id: string, adminUsername: string): Promise<boolean> {
+    if (isStrictStorageMode()) {
+      return this.runProductionTransaction(async (transaction, firestore) => {
+        const ref = firestore.collection('expenses').doc(id);
+        const snap = await transaction.get(ref);
+        if (!snap.exists) return false;
+        const removed = snap.data() as Expense;
+        const audit = this.buildAuditLog('Expense Deleted', adminUsername, 'expense', id,
+          'Deleted expense of GH₵' + Number(removed.amount || 0).toFixed(2) + ' (' + removed.category + ': ' + removed.description + ')');
+        transaction.delete(ref);
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+        return true;
+      });
+    }
+
     const db = this.getDB();
     const ref = db.collection('expenses').doc(id);
     const snap = await ref.get();
