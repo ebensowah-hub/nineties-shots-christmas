@@ -315,7 +315,7 @@ export class Database {
     try {
       return await this.firestore.runTransaction(async (transaction) => operation(transaction, this.firestore!));
     } catch (err: any) {
-      if (['INVALID_FINANCIAL_VALUE', 'DUPLICATE_CONVERSION', 'RECORD_NOT_FOUND', 'FINANCIAL_RECORD_LOCKED', 'CLIENT_IDENTITY_CONFLICT'].includes(err?.code)) {
+      if (['INVALID_FINANCIAL_VALUE', 'DUPLICATE_CONVERSION', 'RECORD_NOT_FOUND', 'FINANCIAL_RECORD_LOCKED', 'CLIENT_IDENTITY_CONFLICT', 'CLIENT_LINK_REVIEW_REQUIRED'].includes(err?.code)) {
         throw err;
       }
       console.error('[DB] Firestore transaction failure:', err?.code || 'UNKNOWN', err?.message || err);
@@ -1995,11 +1995,23 @@ export class Database {
           const allBookings = await transaction.get(firestore.collection('bookings'));
           const client = clientSnap.data() as Client;
           const clientEmail = (client.email || '').trim().toLowerCase();
+          const clientPhone = (client.phone || '').replace(/[^0-9]/g, '');
+          const legacyCandidates = allBookings.docs
+            .filter((doc: any) => doc.id !== id)
+            .map((doc: any) => doc.data() as Booking)
+            .filter((item: Booking) => !item.clientId && (
+              (clientEmail && (item.clientEmail || '').trim().toLowerCase() === clientEmail) ||
+              (clientPhone && (item.clientPhone || '').replace(/[^0-9]/g, '') === clientPhone)
+            ));
+          if (legacyCandidates.length > 0) {
+            const error: any = new Error('Other legacy bookings may belong to this client but have no stable client link. Review those records before deleting or recalculating client totals; no records were changed.');
+            error.code = 'CLIENT_LINK_REVIEW_REQUIRED';
+            throw error;
+          }
           remainingBookings = allBookings.docs
             .filter((doc: any) => doc.id !== id)
             .map((doc: any) => doc.data() as Booking)
-            .filter((item: Booking) => item.clientId === client.id ||
-              (!item.clientId && clientEmail && item.clientEmail && item.clientEmail.trim().toLowerCase() === clientEmail));
+            .filter((item: Booking) => item.clientId === client.id);
         }
 
         const audit = this.buildAuditLog('Booking Deleted', adminUsername, 'booking', id, 'Deleted booking ' + booking.bookingReference);
@@ -2041,37 +2053,48 @@ export class Database {
 
     let clientRef: any = null;
     let clientSnap: any = null;
-    if (booking.clientId) {
-      clientRef = db.collection('clients').doc(booking.clientId);
-      clientSnap = await clientRef.get();
-      if (!clientSnap.exists) {
-        const error: any = new Error('Associated client record is missing; booking deletion was not committed.');
-        error.code = 'RECORD_NOT_FOUND';
-        throw error;
-      }
+    if (!booking.clientId) {
+      const error: any = new Error('This legacy booking has no stable client link. Review and explicitly resolve its client association before deleting it; no records were changed.');
+      error.code = 'CLIENT_LINK_REVIEW_REQUIRED';
+      throw error;
     }
-
+    clientRef = db.collection('clients').doc(booking.clientId);
+    clientSnap = await clientRef.get();
+    if (!clientSnap.exists) {
+      const error: any = new Error('Associated client record is missing; booking deletion was not committed.');
+      error.code = 'RECORD_NOT_FOUND';
+      throw error;
+    }
+    const client = clientSnap.data() as Client;
+    const allBookingsSnaps = await db.collection('bookings').get();
+    const legacyCandidates = allBookingsSnaps.docs
+      .filter(d => d.id !== id)
+      .map(d => d.data() as Booking)
+      .filter(b => !b.clientId && (
+        ((client.email || '').trim().toLowerCase() && (b.clientEmail || '').trim().toLowerCase() === (client.email || '').trim().toLowerCase()) ||
+        ((client.phone || '').replace(/[^0-9]/g, '') && (b.clientPhone || '').replace(/[^0-9]/g, '') === (client.phone || '').replace(/[^0-9]/g, ''))
+      ));
+    if (legacyCandidates.length > 0) {
+      const error: any = new Error('Other legacy bookings may belong to this client but have no stable client link. Review those records before deleting or recalculating client totals; no records were changed.');
+      error.code = 'CLIENT_LINK_REVIEW_REQUIRED';
+      throw error;
+    }
     await ref.delete();
 
-    // Recalculate associated client statistics accurately from all remaining records
-    if (clientRef && clientSnap) {
-        const client = clientSnap.data() as Client;
-        const allBookingsSnaps = await db.collection('bookings').get();
-        const remaining = allBookingsSnaps.docs
-          .map(d => d.data() as Booking)
-          .filter(b => b.clientId === client.id || (!b.clientId && client.email && b.clientEmail && b.clientEmail.trim().toLowerCase() === client.email.trim().toLowerCase()));
-
-        const bookingsCount = Math.max(0, remaining.length);
-        const completedShootsCount = Math.max(0, remaining.filter(b => b.bookingStatus === 'Completed').length);
-        const totalRevenue = Math.max(0, remaining.reduce((sum, b) => sum + Number(b.totalPaid || 0), 0));
-
-        await clientRef.update({
-          bookingsCount,
-          completedShootsCount,
-          totalRevenue,
-          updatedAt: new Date().toISOString()
-        });
-    }
+    // Recalculate only from records with an explicit, stable clientId.
+    const remaining = allBookingsSnaps.docs
+      .filter(d => d.id !== id)
+      .map(d => d.data() as Booking)
+      .filter(b => b.clientId === client.id);
+    const bookingsCount = remaining.length;
+    const completedShootsCount = remaining.filter(b => b.bookingStatus === 'Completed').length;
+    const totalRevenue = Math.round((remaining.reduce((sum, b) => sum + Number(b.totalPaid || 0), 0) + Number.EPSILON) * 100) / 100;
+    await clientRef.update({
+      bookingsCount,
+      completedShootsCount,
+      totalRevenue,
+      updatedAt: new Date().toISOString()
+    });
 
     await this.addAuditLog('Booking Deleted', adminUsername, 'booking', id, `Deleted booking ${booking.bookingReference}`);
     return true;
@@ -2110,12 +2133,12 @@ export class Database {
 
     const inquiries = inqSnaps.docs
       .map(d => d.data() as Inquiry)
-      .filter(i => i.clientId === id || (!i.clientId && clientEmail && i.email && i.email.trim().toLowerCase() === clientEmail))
+      .filter(i => i.clientId === id)
       .sort((a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime());
 
     const bookings = bkSnaps.docs
       .map(d => d.data() as Booking)
-      .filter(b => b.clientId === id || (!b.clientId && clientEmail && b.clientEmail && b.clientEmail.trim().toLowerCase() === clientEmail))
+      .filter(b => b.clientId === id)
       .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
 
     return { client, inquiries, bookings };
