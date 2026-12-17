@@ -112,9 +112,19 @@ async function main() {
       quoteAmount: 100,
       bookingStatus: 'Cancelled'
     }, 'ci-test');
+    await database.createBooking({
+      clientName: 'Cancelled Deposit Client',
+      clientEmail: 'cancelled-deposit@example.invalid',
+      clientPhone: '+233200000003',
+      serviceTitle: 'Cancelled booking with retained deposit',
+      date: '2026-12-23',
+      quoteAmount: 100,
+      depositAmount: 20,
+      bookingStatus: 'Cancelled'
+    }, 'ci-test');
     const dashboardStats = await database.getDashboardStats();
-    assert.equal(dashboardStats.totalRevenue, 100, 'cancelled unpaid quote must not count as revenue');
-    assert.equal(dashboardStats.paidRevenue, 60);
+    assert.equal(dashboardStats.totalRevenue, 120, 'cancelled unpaid quote is excluded while retained deposit remains revenue');
+    assert.equal(dashboardStats.paidRevenue, 80);
     assert.equal(dashboardStats.outstandingRevenue, 40, 'cancelled unpaid quote must not count as outstanding');
 
     await assert.rejects(
