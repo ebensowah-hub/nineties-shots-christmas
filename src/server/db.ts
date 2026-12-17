@@ -44,7 +44,7 @@ export interface StoredAdminUser extends AdminUser {
 }
 
 export interface Session {
-  token: string;
+  id: string;
   userId: string;
   username: string;
   createdAt: string;
@@ -101,6 +101,10 @@ function sanitizeForFirestore<T>(value: T): T {
     if (child !== undefined) result[key] = sanitizeForFirestore(child);
   }
   return result as T;
+}
+
+function hashSessionToken(token: string): string {
+  return crypto.createHash('sha256').update(token).digest('hex');
 }
 
 function generateReference(prefix: string = 'NS'): string {
@@ -570,7 +574,7 @@ export class Database {
                 };
               }
               const list = getColList();
-              const item = list.find((it: any) => it.id === id || (colName === 'sessions' && it.token === id));
+              const item = list.find((it: any) => it.id === id);
               return {
                 id,
                 exists: !!item,
@@ -601,7 +605,7 @@ export class Database {
                 self.saveLocalStore();
               } else {
                 const list = getColList();
-                const lookupKey = colName === 'sessions' ? 'token' : 'id';
+                const lookupKey = 'id';
                 const matchVal = cleanData[lookupKey] || id;
                 const idx = list.findIndex((it: any) => it[lookupKey] === matchVal);
                 const toStore = { ...cleanData, [lookupKey]: matchVal };
@@ -637,7 +641,7 @@ export class Database {
                 self.saveLocalStore();
               } else {
                 const list = getColList();
-                const lookupKey = colName === 'sessions' ? 'token' : 'id';
+                const lookupKey = 'id';
                 const idx = list.findIndex((it: any) => it[lookupKey] === id);
                 if (idx >= 0) {
                   list[idx] = { ...list[idx], ...cleanData };
@@ -668,7 +672,7 @@ export class Database {
               }
               if (colName !== 'settings') {
                 const list = getColList();
-                const lookupKey = colName === 'sessions' ? 'token' : 'id';
+                const lookupKey = 'id';
                 setColList(list.filter((it: any) => it[lookupKey] !== id));
               }
               if (!isProduction && isOnline && realDocRef) {
@@ -702,7 +706,7 @@ export class Database {
             return {
               empty: list.length === 0,
               docs: list.map((item: any) => {
-                const docId = item.id || (colName === 'sessions' ? item.token : undefined) || (colName === 'settings' ? 'global' : 'item');
+                const docId = item.id || (colName === 'settings' ? 'global' : 'item');
                 return {
                   id: docId,
                   exists: true,
@@ -934,9 +938,9 @@ export class Database {
         if (!bcrypt.compareSync(plainPassword, admin.passwordHash)) {
           return { success: false, error: 'Invalid credentials' };
         }
-        const session: Session = { token, userId: admin.id, username: admin.username, createdAt, expiresAt };
+        const session: Session = { id: hashSessionToken(token), userId: admin.id, username: admin.username, createdAt, expiresAt };
         const audit = this.buildAuditLog('Admin Login', admin.username, 'auth', admin.id, 'Successful administrator login');
-        transaction.set(firestore.collection('sessions').doc(token), sanitizeForFirestore(session));
+        transaction.set(firestore.collection('sessions').doc(session.id), sanitizeForFirestore(session));
         transaction.update(adminDoc.ref, { lastLoginAt: createdAt });
         transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
         const { passwordHash: _, ...safeUser } = admin;
@@ -965,14 +969,14 @@ export class Database {
     const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
 
     const session: Session = {
-      token,
+      id: hashSessionToken(token),
       userId: admin.id,
       username: admin.username,
       createdAt: new Date().toISOString(),
       expiresAt
     };
 
-    await db.collection('sessions').doc(token).set(sanitizeForFirestore(session));
+    await db.collection('sessions').doc(session.id).set(sanitizeForFirestore(session));
     await db.collection('adminUsers').doc(admin.id).update({ lastLoginAt: new Date().toISOString() });
 
     await this.addAuditLog('Admin Login', admin.username, 'auth', admin.id, 'Successful administrator login');
@@ -992,7 +996,7 @@ export class Database {
     if (!token) return null;
     try {
       const db = this.getDB();
-      const sessionRef = db.collection('sessions').doc(token);
+      const sessionRef = db.collection('sessions').doc(hashSessionToken(token));
       const sessionSnap = await sessionRef.get();
       if (!sessionSnap.exists) return null;
 
@@ -1023,7 +1027,7 @@ export class Database {
     if (!token) return;
     try {
       const db = this.getDB();
-      await db.collection('sessions').doc(token).delete();
+      await db.collection('sessions').doc(hashSessionToken(token)).delete();
     } catch (err) {
       console.error('[DB] Error deleting session:', err);
       if (isStrictStorageMode()) throw err;
@@ -1089,8 +1093,9 @@ export class Database {
         sessionsSnap.docs
           .filter((doc: any) => (doc.data() as Session).userId === userId)
           .forEach((doc: any) => transaction.delete(doc.ref));
-        transaction.set(firestore.collection('sessions').doc(newToken), sanitizeForFirestore({
-          token: newToken,
+        const sessionId = hashSessionToken(newToken);
+        transaction.set(firestore.collection('sessions').doc(sessionId), sanitizeForFirestore({
+          id: sessionId,
           userId: admin.id,
           username: admin.username,
           createdAt: now,
@@ -1137,8 +1142,9 @@ export class Database {
     // Create a fresh new valid session
     const newToken = crypto.randomBytes(32).toString('hex');
     const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
-    await db.collection('sessions').doc(newToken).set(sanitizeForFirestore({
-      token: newToken,
+    const sessionId = hashSessionToken(newToken);
+    await db.collection('sessions').doc(sessionId).set(sanitizeForFirestore({
+      id: sessionId,
       userId: admin.id,
       username: admin.username,
       createdAt: new Date().toISOString(),
