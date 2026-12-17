@@ -249,6 +249,61 @@ async function main() {
       (error: any) => error?.code === 'DUPLICATE_CONVERSION'
     );
 
+    // Inquiry conversion must stay transactional even when the app is running
+    // in its non-strict preview/development mode.
+    const previewInquiry = await database.createInquiry({
+      fullName: 'Preview Conversion Client',
+      email: 'preview-conversion@example.invalid',
+      phoneOrWhatsapp: '+233200000088',
+      shootType: 'Portrait',
+      preferredDate: '2026-12-28',
+      location: 'Accra',
+      budgetRange: 'GH₵200',
+      message: 'Non-strict conversion regression'
+    });
+    process.env.FORCE_PRODUCTION_STORAGE_GUARD_TEST = 'false';
+    try {
+      const previewBooking = await database.createBooking({
+        inquiryId: previewInquiry.id,
+        clientName: previewInquiry.clientName,
+        clientEmail: previewInquiry.email,
+        clientPhone: previewInquiry.phone,
+        serviceTitle: 'Preview transactional conversion',
+        date: '2026-12-28',
+        quoteAmount: 200
+      }, 'ci-test');
+      assert.equal(previewBooking.clientId, previewInquiry.clientId,
+        'non-strict inquiry conversion must preserve the inquiry client relationship');
+      await assert.rejects(
+        () => database.createBooking({
+          inquiryId: previewInquiry.id,
+          clientName: previewInquiry.clientName,
+          clientEmail: previewInquiry.email,
+          clientPhone: previewInquiry.phone,
+          serviceTitle: 'Preview duplicate conversion',
+          date: '2026-12-28',
+          quoteAmount: 200
+        }, 'ci-test'),
+        (error: any) => error?.code === 'DUPLICATE_CONVERSION'
+      );
+      await assert.rejects(
+        () => database.createBooking({
+          inquiryId: 'missing-preview-inquiry',
+          clientName: 'Missing Inquiry Client',
+          clientEmail: 'missing-preview@example.invalid',
+          clientPhone: '+233200000087',
+          serviceTitle: 'Must not commit',
+          date: '2026-12-28',
+          quoteAmount: 200
+        }, 'ci-test'),
+        (error: any) => error?.code === 'RECORD_NOT_FOUND'
+      );
+      assert.equal((await database.getClients('missing-preview@example.invalid')).length, 0,
+        'missing non-strict inquiry must not create an orphan client');
+    } finally {
+      process.env.FORCE_PRODUCTION_STORAGE_GUARD_TEST = 'true';
+    }
+
     let updated = await database.updateBooking(booking.id, {
       depositAmount: 50,
       additionalPayment: 10,
