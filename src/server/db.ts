@@ -821,27 +821,39 @@ export class Database {
           if (!target) {
             throw new Error('ADMIN_RESET_PASSWORD was supplied, but ADMIN_USERNAME does not match an existing administrator. No account was changed.');
           }
-          const existingAdmin = target.data() as StoredAdminUser;
-          if (!bcrypt.compareSync(envResetPassword, existingAdmin.passwordHash)) {
-            const passwordHash = bcrypt.hashSync(envResetPassword, bcrypt.genSaltSync(10));
-            await realDb.runTransaction(async (transaction) => {
-              const latestAdminSnap = await transaction.get(target.ref);
-              if (!latestAdminSnap.exists) {
-                throw new Error('Configured administrator disappeared during password reset.');
-              }
-              const sessions = await transaction.get(realDb.collection('sessions'));
+          const resetFingerprint = crypto.createHash('sha256').update(envResetPassword).digest('hex');
+          const resetMarkerRef = realDb.collection('systemConfig').doc('adminPasswordReset');
+          await realDb.runTransaction(async (transaction) => {
+            const [latestAdminSnap, resetMarkerSnap] = await Promise.all([
+              transaction.get(target.ref),
+              transaction.get(resetMarkerRef)
+            ]);
+            if (resetMarkerSnap.exists && resetMarkerSnap.data()?.secretFingerprint === resetFingerprint) return;
+            if (!latestAdminSnap.exists) {
+              throw new Error('Configured administrator disappeared during password reset.');
+            }
+            const latestAdmin = latestAdminSnap.data() as StoredAdminUser;
+            const needsPasswordChange = !bcrypt.compareSync(envResetPassword, latestAdmin.passwordHash);
+            let sessions: any = null;
+            if (needsPasswordChange) sessions = await transaction.get(realDb.collection('sessions'));
+            if (needsPasswordChange) {
+              const passwordHash = bcrypt.hashSync(envResetPassword, bcrypt.genSaltSync(10));
               const audit = this.buildAuditLog(
-                'Admin Password Reset', existingAdmin.username, 'auth', existingAdmin.id,
-                'Configured startup password reset applied; existing administrator sessions invalidated'
+                'Admin Password Reset', latestAdmin.username, 'auth', latestAdmin.id,
+                'One-time configured startup password reset applied; existing administrator sessions invalidated'
               );
               transaction.update(target.ref, { passwordHash, mustChangePassword: true });
               sessions.docs
-                .filter((doc) => doc.data().userId === existingAdmin.id)
-                .forEach((doc) => transaction.delete(doc.ref));
+                .filter((doc: any) => doc.data().userId === latestAdmin.id)
+                .forEach((doc: any) => transaction.delete(doc.ref));
               transaction.set(realDb.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+            }
+            transaction.set(resetMarkerRef, {
+              secretFingerprint: resetFingerprint,
+              appliedAt: new Date().toISOString()
             });
-            console.log('[DB] Configured administrator password reset applied; existing sessions invalidated.');
-          }
+          });
+          console.log('[DB] One-time administrator reset configuration processed; repeat startups will not reapply the same secret.');
         }
 
         // 3. Seed portfolio if collection is completely empty
