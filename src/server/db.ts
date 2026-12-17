@@ -673,7 +673,7 @@ class Database {
       this.localStore.adminUsers = [initialAdmin];
       this.saveLocalStore();
     } else if (envResetPassword && envResetPassword.length >= 8) {
-      const targetAdmin = this.localStore.adminUsers.find(a => a.username.toLowerCase() === envAdminUsername) || this.localStore.adminUsers[0];
+      const targetAdmin = this.localStore.adminUsers.find(a => a.username.toLowerCase() === envAdminUsername);
       if (targetAdmin && !bcrypt.compareSync(envResetPassword, targetAdmin.passwordHash)) {
         const salt = bcrypt.genSaltSync(10);
         targetAdmin.passwordHash = bcrypt.hashSync(envResetPassword, salt);
