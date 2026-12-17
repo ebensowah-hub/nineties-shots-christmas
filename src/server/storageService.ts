@@ -205,7 +205,7 @@ export function getCloudinaryConfig(): {
   apiSecret: string;
   isConfigured: boolean;
 } {
-  const cloudName = process.env.CLOUDINARY_CLOUD_NAME || 'nymr1jpy';
+  const cloudName = process.env.CLOUDINARY_CLOUD_NAME?.trim() || '';
   const apiKey = process.env.CLOUDINARY_API_KEY || '';
   const apiSecret = process.env.CLOUDINARY_API_SECRET || '';
   const isConfigured = Boolean(cloudName && apiKey && apiSecret);
@@ -267,8 +267,8 @@ export async function checkStorageStatus(): Promise<{
     cloudName,
     folder,
     configured: false,
-    diagnosticInfo: `Cloudinary media storage requires server credentials (cloud: '${cloudName}', folder: '${folder}'). Server environment variables CLOUDINARY_API_KEY and/or CLOUDINARY_API_SECRET are not configured. Local storage fallback is strictly disabled in production.`,
-    error: `Cloud media storage unavailable: Cloudinary is not configured. Please set the CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET server environment variables.`,
+    diagnosticInfo: `Cloudinary media storage requires server credentials (cloud: '${cloudName}', folder: '${folder}'). One or more required server environment variables are missing: CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, CLOUDINARY_API_SECRET. Local storage fallback is strictly disabled in production.`,
+    error: `Cloud media storage unavailable: Cloudinary is not configured. Please set CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, and CLOUDINARY_API_SECRET server environment variables.`,
     mode: 'cloudinary_unavailable'
   };
 }
@@ -293,7 +293,7 @@ export async function uploadPortfolioImage(
 
   if (!isConfigured) {
     throw new Error(
-      `[PORTFOLIO UPLOAD ERROR] Cloud media storage unavailable: Cloudinary is not configured. Please set CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET in server environment variables. Ephemeral local storage has been disabled to prevent data loss.`
+      `[PORTFOLIO UPLOAD ERROR] Cloud media storage unavailable: Cloudinary is not configured. Please set CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, and CLOUDINARY_API_SECRET in server environment variables. Ephemeral local storage has been disabled to prevent data loss.`
     );
   }
 
