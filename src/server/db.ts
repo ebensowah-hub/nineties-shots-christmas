@@ -2253,7 +2253,7 @@ export class Database {
           error.code = 'RECORD_NOT_FOUND';
           throw error;
         }
-        if (currentHeroes.size > 498) throw new Error('Too many existing hero flags to update safely.');
+        if (currentHeroes.size > 497) throw new Error('Too many existing hero flags to update safely.');
         const targetItem = targetSnap.data() as PortfolioItem;
         currentHeroes.docs.forEach((doc: any) => {
           if (doc.id !== id) transaction.update(doc.ref, { isHero: false });
