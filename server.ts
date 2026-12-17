@@ -35,6 +35,14 @@ function sendStorageAwareError(res: Response, err: any, fallbackMessage: string)
   res.status(500).json({ error: fallbackMessage });
 }
 
+function asyncRoute<T extends Request = Request>(
+  handler: (req: T, res: Response, next: NextFunction) => Promise<unknown>
+) {
+  return (req: Request, res: Response, next: NextFunction): void => {
+    Promise.resolve(handler(req as T, res, next)).catch(next);
+  };
+}
+
 function sendOperationError(res: Response, err: any, fallbackMessage: string): void {
   const code = err?.code;
   if (code === 'STORAGE_UNAVAILABLE') {
@@ -505,21 +513,21 @@ async function startServer() {
   });
 
   // Inquiries Management
-  app.get('/api/admin/inquiries', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
+  app.get('/api/admin/inquiries', requireAdminAuth, asyncRoute(async (req: AuthenticatedRequest, res) => {
     const search = req.query.search as string;
     const status = req.query.status as string;
     const inquiries = await db.getInquiries(search, status);
     res.json(inquiries);
-  });
+  }));
 
-  app.get('/api/admin/inquiries/:id', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
+  app.get('/api/admin/inquiries/:id', requireAdminAuth, asyncRoute(async (req: AuthenticatedRequest, res) => {
     const inquiry = await db.getInquiryById(req.params.id);
     if (!inquiry) {
       res.status(404).json({ error: 'Inquiry not found' });
       return;
     }
     res.json(inquiry);
-  });
+  }));
 
   app.patch('/api/admin/inquiries/:id', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
     try {
@@ -703,20 +711,20 @@ async function startServer() {
   });
 
   // Clients CRM
-  app.get('/api/admin/clients', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
+  app.get('/api/admin/clients', requireAdminAuth, asyncRoute(async (req: AuthenticatedRequest, res) => {
     const search = req.query.search as string;
     const clients = await db.getClients(search);
     res.json(clients);
-  });
+  }));
 
-  app.get('/api/admin/clients/:id', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
+  app.get('/api/admin/clients/:id', requireAdminAuth, asyncRoute(async (req: AuthenticatedRequest, res) => {
     const clientData = await db.getClientById(req.params.id);
     if (!clientData) {
       res.status(404).json({ error: 'Client not found' });
       return;
     }
     res.json(clientData);
-  });
+  }));
 
   app.patch('/api/admin/clients/:id', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
     try {
@@ -732,10 +740,10 @@ async function startServer() {
   });
 
   // Portfolio Management
-  app.get('/api/admin/portfolio', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
+  app.get('/api/admin/portfolio', requireAdminAuth, asyncRoute(async (req: AuthenticatedRequest, res) => {
     const portfolio = await db.getPortfolio(true);
     res.json(portfolio);
-  });
+  }));
 
   app.post('/api/admin/portfolio', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
     try {
@@ -759,25 +767,25 @@ async function startServer() {
     }
   });
 
-  app.delete('/api/admin/portfolio/:id', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
+  app.delete('/api/admin/portfolio/:id', requireAdminAuth, asyncRoute(async (req: AuthenticatedRequest, res) => {
     const success = await db.deletePortfolioItem(req.params.id, req.adminUser!.username);
     if (!success) {
       res.status(404).json({ error: 'Portfolio item not found' });
       return;
     }
     res.json({ success: true });
-  });
+  }));
 
-  app.post('/api/admin/portfolio/:id/set-hero', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
+  app.post('/api/admin/portfolio/:id/set-hero', requireAdminAuth, asyncRoute(async (req: AuthenticatedRequest, res) => {
     const success = await db.setHeroImage(req.params.id, req.adminUser!.username);
     if (!success) {
       res.status(404).json({ error: 'Portfolio item not found' });
       return;
     }
     res.json({ success: true });
-  });
+  }));
 
-  app.post('/api/admin/portfolio/portrait', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
+  app.post('/api/admin/portfolio/portrait', requireAdminAuth, asyncRoute(async (req: AuthenticatedRequest, res) => {
     const { url, alt } = req.body;
     if (!url) {
       res.status(400).json({ error: 'Portrait image URL is required' });
@@ -785,7 +793,7 @@ async function startServer() {
     }
     const success = await db.setPhotographerPortrait(url, alt || 'NINETIES SHOTS Photographer Portrait', req.adminUser!.username);
     res.json({ success });
-  });
+  }));
 
   // Portfolio Image Upload (Authenticated Admins Only)
   app.post(
@@ -870,10 +878,10 @@ async function startServer() {
   });
 
   // Services Management
-  app.get('/api/admin/services', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
+  app.get('/api/admin/services', requireAdminAuth, asyncRoute(async (req: AuthenticatedRequest, res) => {
     const services = await db.getServices(true);
     res.json(services);
-  });
+  }));
 
   app.post('/api/admin/services', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
     try {
@@ -897,19 +905,19 @@ async function startServer() {
     }
   });
 
-  app.delete('/api/admin/services/:id', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
+  app.delete('/api/admin/services/:id', requireAdminAuth, asyncRoute(async (req: AuthenticatedRequest, res) => {
     const success = await db.deleteService(req.params.id, req.adminUser!.username);
     if (!success) {
       res.status(404).json({ error: 'Service not found' });
       return;
     }
     res.json({ success: true });
-  });
+  }));
 
   // Settings Management
-  app.get('/api/admin/settings', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
+  app.get('/api/admin/settings', requireAdminAuth, asyncRoute(async (req: AuthenticatedRequest, res) => {
     res.json(await db.getSettings());
-  });
+  }));
 
   app.patch('/api/admin/settings', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
     try {
@@ -921,13 +929,13 @@ async function startServer() {
   });
 
   // Analytics & Audit Logs
-  app.get('/api/admin/analytics', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
+  app.get('/api/admin/analytics', requireAdminAuth, asyncRoute(async (req: AuthenticatedRequest, res) => {
     res.json(await db.getAnalyticsSummary());
-  });
+  }));
 
-  app.get('/api/admin/audit-logs', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
+  app.get('/api/admin/audit-logs', requireAdminAuth, asyncRoute(async (req: AuthenticatedRequest, res) => {
     res.json(await db.getAuditLogs());
-  });
+  }));
 
   // ==================== FINANCE & EXPENSES ENDPOINTS ====================
   // 1. Financial Overview Summary
@@ -1043,14 +1051,14 @@ async function startServer() {
     }
   });
 
-  app.get('/api/admin/expenses/:id', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
+  app.get('/api/admin/expenses/:id', requireAdminAuth, asyncRoute(async (req: AuthenticatedRequest, res) => {
     const expense = await db.getExpenseById(req.params.id);
     if (!expense) {
       res.status(404).json({ error: 'Expense record not found' });
       return;
     }
     res.json(expense);
-  });
+  }));
 
   app.put('/api/admin/expenses/:id', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
     try {
@@ -1324,6 +1332,16 @@ async function startServer() {
       }
     });
   }
+
+  // Express 4 does not forward rejected async route promises automatically.
+  // Route handlers wrapped with asyncRoute reach this storage-aware error boundary.
+  app.use((err: any, _req: Request, res: Response, next: NextFunction) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+    sendStorageAwareError(res, err, 'Internal server error');
+  });
 
   const server = app.listen(PORT, '0.0.0.0', async () => {
     const dbHealthy = await db.isHealthy();
