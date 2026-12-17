@@ -115,6 +115,12 @@ function roundNonNegativeMoney(value: unknown, fieldName: string, defaultValue: 
   return Math.round((amount + Number.EPSILON) * 100) / 100;
 }
 
+function isValidDateOnly(value: string): boolean {
+  if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(value)) return false;
+  const parsed = new Date(value + 'T00:00:00.000Z');
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
 function derivePaymentStatus(quote: number, collected: number, refund: number): PaymentStatus {
   const netPaid = Math.max(0, Math.round((collected - refund + Number.EPSILON) * 100) / 100);
   if (quote <= 0) return 'Not Set';
@@ -1235,6 +1241,12 @@ class Database {
       throw error;
     }
     const bookingStatus: BookingStatus = data.bookingStatus || 'Confirmed';
+    const bookingDate = data.date || new Date().toISOString().split('T')[0];
+    if (!isValidDateOnly(bookingDate)) {
+      const error: any = new Error('Booking date must be a valid YYYY-MM-DD date.');
+      error.code = 'INVALID_FINANCIAL_VALUE';
+      throw error;
+    }
     const originalAmount = data.originalAmount !== undefined && data.originalAmount !== null
       ? roundNonNegativeMoney(data.originalAmount, 'Original amount') : undefined;
     let exchangeRate: number | undefined;
@@ -1257,7 +1269,7 @@ class Database {
       clientPhone: (data.clientPhone || client.phone).trim(),
       serviceId: data.serviceId || '',
       serviceTitle: data.serviceTitle || 'Editorial Shoot',
-      date: data.date || new Date().toISOString().split('T')[0],
+      date: bookingDate,
       time: data.time || '10:00 AM',
       location: data.location || 'Studio',
       quoteAmount: quote,
@@ -1397,6 +1409,11 @@ class Database {
           clientId: booking.clientId, createdAt: booking.createdAt
         };
         const allowedBookingStatuses: BookingStatus[] = ['Inquiry', 'Quoted', 'Awaiting Deposit', 'Confirmed', 'In Progress', 'Completed', 'Cancelled'];
+        if (!isValidDateOnly(merged.date)) {
+          const error: any = new Error('Booking date must be a valid YYYY-MM-DD date.');
+          error.code = 'INVALID_FINANCIAL_VALUE';
+          throw error;
+        }
         if (!allowedBookingStatuses.includes(merged.bookingStatus)) {
           const error: any = new Error('Invalid booking status.');
           error.code = 'INVALID_FINANCIAL_VALUE';
@@ -1470,6 +1487,11 @@ class Database {
       createdAt: booking.createdAt
     };
     const allowedBookingStatuses: BookingStatus[] = ['Inquiry', 'Quoted', 'Awaiting Deposit', 'Confirmed', 'In Progress', 'Completed', 'Cancelled'];
+    if (!isValidDateOnly(merged.date)) {
+      const error: any = new Error('Booking date must be a valid YYYY-MM-DD date.');
+      error.code = 'INVALID_FINANCIAL_VALUE';
+      throw error;
+    }
     if (!allowedBookingStatuses.includes(merged.bookingStatus)) {
       const error: any = new Error('Invalid booking status.');
       error.code = 'INVALID_FINANCIAL_VALUE';
@@ -2143,11 +2165,17 @@ class Database {
         throw error;
       }
       const now = new Date().toISOString();
+      const expenseDate = data.date || now.split('T')[0];
+      if (!isValidDateOnly(expenseDate)) {
+        const error: any = new Error('Expense date must be a valid YYYY-MM-DD date.');
+        error.code = 'INVALID_FINANCIAL_VALUE';
+        throw error;
+      }
       const expense: Expense = {
         id,
         category: data.category || 'Other',
         amount: amt,
-        date: data.date || now.split('T')[0],
+        date: expenseDate,
         description: data.description.trim(),
         paymentMethod: data.paymentMethod || 'Mobile Money',
         receiptRef: data.receiptRef ? data.receiptRef.trim() : undefined,
@@ -2203,7 +2231,7 @@ class Database {
         const expense = snap.data() as Expense;
         if (updates.amount !== undefined) expense.amount = roundNonNegativeMoney(updates.amount, 'Expense amount');
         if (updates.date !== undefined) {
-          if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(updates.date)) {
+          if (!isValidDateOnly(updates.date)) {
             const error: any = new Error('Expense date must use YYYY-MM-DD format.');
             error.code = 'INVALID_FINANCIAL_VALUE';
             throw error;
@@ -2244,7 +2272,12 @@ class Database {
         throw error;
       }
     }
-    if (updates.date && /^\d{4}-\d{2}-\d{2}$/.test(updates.date)) {
+    if (updates.date !== undefined) {
+      if (!isValidDateOnly(updates.date)) {
+        const error: any = new Error('Expense date must be a valid YYYY-MM-DD date.');
+        error.code = 'INVALID_FINANCIAL_VALUE';
+        throw error;
+      }
       expense.date = updates.date;
     }
     if (updates.category) expense.category = updates.category;
