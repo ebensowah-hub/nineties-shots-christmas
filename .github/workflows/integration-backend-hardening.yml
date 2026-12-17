@@ -9,7 +9,7 @@ on:
       - main
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   validate:
@@ -25,6 +25,19 @@ jobs:
         run: |
           npm audit --json > "$RUNNER_TEMP/npm-audit.json" || true
           node -e "const a=require(process.env.RUNNER_TEMP + '/npm-audit.json'); for (const [name,v] of Object.entries(a.vulnerabilities || {})) { const advisories=(v.via || []).filter(x => typeof x === 'object').map(x => ({title:x.title,url:x.url,range:x.range})); console.log(JSON.stringify({name,severity:v.severity,isDirect:v.isDirect,range:v.range,fixAvailable:v.fixAvailable,advisories})); }"
+      - name: Apply compatible dependency security fixes
+        if: github.event_name == 'push'
+        run: |
+          # The Firebase web SDK is unused in this codebase; server code uses firebase-admin.
+          npm uninstall firebase || true
+          npm audit fix || true
+          if ! git diff --quiet -- package.json package-lock.json; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add package.json package-lock.json
+            git commit -m "chore: apply compatible dependency security fixes"
+            git push
+          fi
       - run: npm run lint
       - run: npm run build
       - run: npm run check:prod
