@@ -60,6 +60,38 @@ async function main() {
   process.env.CLOUDINARY_CLOUD_NAME = ' test-cloud ';
   assert.equal(storageService.getCloudinaryConfig().cloudName, 'test-cloud');
   assert.equal(storageService.getCloudinaryConfig().isConfigured, true);
+
+  // Exercise signed upload success and provider failure without making network calls
+  // or using real Cloudinary credentials.
+  const originalFetch = globalThis.fetch;
+  process.env.CLOUDINARY_CLOUD_NAME = 'test-cloud';
+  process.env.CLOUDINARY_API_KEY = 'test-key';
+  process.env.CLOUDINARY_API_SECRET = 'test-secret';
+  const testImage = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), Buffer.alloc(20)]);
+  try {
+    globalThis.fetch = (async () => ({
+      ok: true,
+      json: async () => ({
+        secure_url: 'https://res.cloudinary.com/test-cloud/image/upload/test.jpg',
+        public_id: 'nineties-shots/portfolio/test'
+      })
+    } as Response)) as typeof fetch;
+    const uploaded = await storageService.uploadPortfolioImage(testImage, 'test.jpg', 'image/jpeg');
+    assert.equal(uploaded.storageProvider, 'cloudinary');
+    assert.match(uploaded.url, /^https:\/\/res\.cloudinary\.com\//);
+
+    globalThis.fetch = (async () => ({
+      ok: false,
+      statusText: 'simulated provider rejection',
+      json: async () => ({ error: { message: 'simulated provider rejection' } })
+    } as Response)) as typeof fetch;
+    await assert.rejects(
+      () => storageService.uploadPortfolioImage(testImage, 'test.jpg', 'image/jpeg'),
+      /simulated provider rejection/
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
   if (cloudEnv.name === undefined) delete process.env.CLOUDINARY_CLOUD_NAME; else process.env.CLOUDINARY_CLOUD_NAME = cloudEnv.name;
   if (cloudEnv.key === undefined) delete process.env.CLOUDINARY_API_KEY; else process.env.CLOUDINARY_API_KEY = cloudEnv.key;
   if (cloudEnv.secret === undefined) delete process.env.CLOUDINARY_API_SECRET; else process.env.CLOUDINARY_API_SECRET = cloudEnv.secret;
