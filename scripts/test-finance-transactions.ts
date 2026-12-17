@@ -340,6 +340,14 @@ async function main() {
     assert.equal(financeOverview.additionalPaymentRevenue, 10);
     assert.equal(financeOverview.refundedTotal, 5, 'refund reporting must include refunds on cancelled bookings');
 
+    const financeAnalytics = await database.getFinanceAnalytics('all');
+    assert.equal(financeAnalytics.refundedTotal, 5, 'analytics must expose refunds separately');
+    const grossComponents = financeAnalytics.incomeComponents.reduce((sum, component) => sum + component.value, 0);
+    assert.equal(grossComponents, 250, 'payment components must remain gross of refunds');
+    const paidCollections = financeAnalytics.paidVsOutstanding.find(item => item.name === 'Paid Collections');
+    assert.equal(paidCollections?.value, 245, 'paid collections must remain net of refunds');
+    assert.equal(grossComponents - financeAnalytics.refundedTotal, paidCollections?.value, 'gross payments less refunds must reconcile to net collections');
+
     await assert.rejects(
       () => database.updateBooking(booking.id, { refundAmount: 1000 }, 'ci-test'),
       (error: any) => error?.code === 'INVALID_FINANCIAL_VALUE'
