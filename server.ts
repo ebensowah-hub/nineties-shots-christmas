@@ -56,6 +56,10 @@ function sendOperationError(res: Response, err: any, fallbackMessage: string): v
     res.status(409).json({ error: 'INQUIRY_ALREADY_CONVERTED', message: err.message || 'This inquiry has already been converted.' });
     return;
   }
+  if (code === 'CLIENT_LINK_REVIEW_REQUIRED') {
+    res.status(409).json({ error: 'CLIENT_LINK_REVIEW_REQUIRED', message: err.message || 'This legacy booking needs an explicit client-link review before deletion.' });
+    return;
+  }
   if (code === 'FINANCIAL_RECORD_LOCKED') {
     res.status(409).json({ error: 'FINANCIAL_RECORD_LOCKED', message: err.message || 'This booking has financial history and cannot be deleted.' });
     return;
