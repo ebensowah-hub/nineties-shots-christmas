@@ -1254,20 +1254,12 @@ export class Database {
     const originalAmount = data.originalAmount !== undefined && data.originalAmount !== null
       ? roundNonNegativeMoney(data.originalAmount, 'Original amount') : undefined;
     const exchangeRate = normalizeExchangeRate(data.exchangeRate);
+    const now = new Date().toISOString();
+    const bookingId = `bk_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
 
-    const client = await this.findOrCreateClient(
-      data.clientName || 'Client',
-      data.clientEmail || '',
-      data.clientPhone || ''
-    );
-
-    const booking: Booking = {
-      id: `bk_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+    const bookingBase: Omit<Booking, 'clientId' | 'clientName' | 'clientEmail' | 'clientPhone'> = {
+      id: bookingId,
       bookingReference: bookingRef,
-      clientId: client.id,
-      clientName: (data.clientName || client.name).trim(),
-      clientEmail: (data.clientEmail || client.email).trim(),
-      clientPhone: (data.clientPhone || client.phone).trim(),
       serviceId: data.serviceId || '',
       serviceTitle: data.serviceTitle || 'Editorial Shoot',
       date: bookingDate,
@@ -1278,7 +1270,7 @@ export class Database {
       originalCurrency: data.originalCurrency ? String(data.originalCurrency).toUpperCase() : undefined,
       exchangeRate,
       rateType: data.rateType || (data.exchangeRate ? 'live' : undefined),
-      convertedAt: data.convertedAt || (data.originalCurrency && data.originalCurrency !== 'GHS' ? new Date().toISOString() : undefined),
+      convertedAt: data.convertedAt || (data.originalCurrency && data.originalCurrency !== 'GHS' ? now : undefined),
       depositAmount: deposit,
       additionalPayment: additional,
       finalPayment: finalP,
@@ -1289,22 +1281,18 @@ export class Database {
       bookingStatus,
       notes: data.notes || '',
       inquiryId: data.inquiryId || null,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString()
+      createdAt: now,
+      updatedAt: now
     };
 
     if (isStrictStorageMode()) {
       return this.runProductionTransaction(async (transaction, firestore) => {
-        const clientRef = firestore.collection('clients').doc(client.id);
-        const clientSnap = await transaction.get(clientRef);
-        if (!clientSnap.exists) {
-          const error: any = new Error('Associated client record is missing; booking was not committed.');
-          error.code = 'RECORD_NOT_FOUND';
-          throw error;
-        }
-
+        // Validate and read every related record before making any writes. In
+        // particular, client creation must share this transaction so a failed
+        // booking cannot leave an orphan client record behind.
         let inquiryRef: any = null;
         let inquirySnap: any = null;
+        let sourceInquiry: Inquiry | null = null;
         if (data.inquiryId) {
           inquiryRef = firestore.collection('inquiries').doc(data.inquiryId);
           inquirySnap = await transaction.get(inquiryRef);
@@ -1313,7 +1301,7 @@ export class Database {
             error.code = 'RECORD_NOT_FOUND';
             throw error;
           }
-          const sourceInquiry = inquirySnap.data() as Inquiry;
+          sourceInquiry = inquirySnap.data() as Inquiry;
           const existingConversions = await transaction.get(
             firestore.collection('bookings').where('inquiryId', '==', data.inquiryId)
           );
@@ -1324,19 +1312,64 @@ export class Database {
           }
         }
 
-        const currentClient = clientSnap.data() as Client;
-        const now = new Date().toISOString();
+        const clientsSnap = await transaction.get(firestore.collection('clients'));
+        const cleanEmail = (data.clientEmail || sourceInquiry?.email || '').trim().toLowerCase();
+        const cleanPhone = (data.clientPhone || sourceInquiry?.phone || '').replace(/[^0-9]/g, '');
+        const clientDoc = clientsSnap.docs.find((doc: any) => {
+          if (sourceInquiry?.clientId && doc.id === sourceInquiry.clientId) return true;
+          const candidate = doc.data() as Client;
+          const emailMatch = cleanEmail && (candidate.email || '').trim().toLowerCase() === cleanEmail;
+          const phoneMatch = cleanPhone && (candidate.phone || '').replace(/[^0-9]/g, '') === cleanPhone;
+          return Boolean(emailMatch || phoneMatch);
+        });
+
+        const clientRef = clientDoc
+          ? clientDoc.ref
+          : firestore.collection('clients').doc(`cli_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`);
+        const existingClient = clientDoc ? clientDoc.data() as Client : null;
+        const client: Client = existingClient || {
+          id: clientRef.id,
+          name: (data.clientName || sourceInquiry?.clientName || 'Client').trim(),
+          email: (data.clientEmail || sourceInquiry?.email || '').trim(),
+          phone: (data.clientPhone || sourceInquiry?.phone || '').trim(),
+          whatsapp: (data.clientPhone || sourceInquiry?.phone || '').trim(),
+          notes: '',
+          inquiriesCount: 0,
+          bookingsCount: 0,
+          completedShootsCount: 0,
+          totalRevenue: 0,
+          createdAt: now,
+          updatedAt: now
+        };
+
+        const clientEmail = client.email || (data.clientEmail || sourceInquiry?.email || '').trim();
+        const clientPhone = client.phone || (data.clientPhone || sourceInquiry?.phone || '').trim();
+        const booking: Booking = {
+          ...bookingBase,
+          clientId: client.id,
+          clientName: (data.clientName || sourceInquiry?.clientName || client.name).trim(),
+          clientEmail: (data.clientEmail || sourceInquiry?.email || clientEmail).trim(),
+          clientPhone: (data.clientPhone || sourceInquiry?.phone || clientPhone).trim()
+        };
+
+        const completedCount = (client.completedShootsCount || 0) + (booking.bookingStatus === 'Completed' ? 1 : 0);
+        const updatedClient: Client = {
+          ...client,
+          email: clientEmail,
+          phone: clientPhone,
+          whatsapp: client.whatsapp || clientPhone,
+          bookingsCount: (client.bookingsCount || 0) + 1,
+          completedShootsCount: completedCount,
+          totalRevenue: Math.round(((client.totalRevenue || 0) + totalPaid + Number.EPSILON) * 100) / 100,
+          updatedAt: now
+        };
         const audit = this.buildAuditLog(
           'Booking Created', adminUsername, 'booking', booking.id,
           'Created booking ' + bookingRef + ' for ' + booking.clientName
         );
+
+        transaction.set(clientRef, sanitizeForFirestore(updatedClient));
         transaction.set(firestore.collection('bookings').doc(booking.id), sanitizeForFirestore(booking));
-        transaction.update(clientRef, {
-          bookingsCount: (currentClient.bookingsCount || 0) + 1,
-          completedShootsCount: (currentClient.completedShootsCount || 0) + (booking.bookingStatus === 'Completed' ? 1 : 0),
-          totalRevenue: Math.round(((currentClient.totalRevenue || 0) + totalPaid + Number.EPSILON) * 100) / 100,
-          updatedAt: now
-        });
         if (inquiryRef) {
           transaction.update(inquiryRef, {
             status: 'Confirmed',
@@ -1348,12 +1381,23 @@ export class Database {
       });
     }
 
-    await db.collection('bookings').doc(booking.id).set(sanitizeForFirestore(booking));
+    const client = await this.findOrCreateClient(
+      data.clientName || 'Client',
+      data.clientEmail || '',
+      data.clientPhone || ''
+    );
+    const booking: Booking = {
+      ...bookingBase,
+      clientId: client.id,
+      clientName: (data.clientName || client.name).trim(),
+      clientEmail: (data.clientEmail || client.email).trim(),
+      clientPhone: (data.clientPhone || client.phone).trim()
+    };
 
+    await db.collection('bookings').doc(booking.id).set(sanitizeForFirestore(booking));
     const newBookingsCount = (client.bookingsCount || 0) + 1;
     const newCompletedCount = booking.bookingStatus === 'Completed' ? (client.completedShootsCount || 0) + 1 : (client.completedShootsCount || 0);
     const newTotalRevenue = (client.totalRevenue || 0) + totalPaid;
-
     await db.collection('clients').doc(client.id).update({
       bookingsCount: newBookingsCount,
       completedShootsCount: newCompletedCount,
