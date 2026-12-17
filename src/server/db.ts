@@ -816,6 +816,7 @@ class Database {
       };
     } catch (err) {
       console.error('[DB] Error validating session:', err);
+      if (process.env.NODE_ENV === 'production') throw err;
       return null;
     }
   }
