@@ -739,8 +739,10 @@ class Database {
         this.firestoreAvailable = true;
         console.log('[DB] Firestore initialized and synchronized successfully.');
       } catch (err: any) {
-        console.warn(`[DB] [RESILIENT STARTUP] Firestore connection unavailable or permission denied: ${err.message}. Seamlessly operating with local store.`);
         this.firestoreAvailable = false;
+        console.error(`[DB] Firestore initialization or seeding failed: ${err.message}`);
+        if (process.env.NODE_ENV === 'production') throw err;
+        console.warn('[DB] Local-store fallback is restricted to non-production environments.');
       }
     } else {
       this.firestoreAvailable = false;
