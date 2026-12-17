@@ -68,7 +68,7 @@ async function main() {
       (error: any) => error?.code === 'DUPLICATE_CONVERSION'
     );
 
-    const updated = await database.updateBooking(booking.id, {
+    let updated = await database.updateBooking(booking.id, {
       depositAmount: 50,
       additionalPayment: 10,
       refundAmount: 0,
@@ -80,6 +80,24 @@ async function main() {
     assert.equal(updated.totalPaid, 60, 'server must recalculate paid amount');
     assert.equal(updated.paymentStatus, 'Partially Paid', 'client-supplied payment status must be ignored');
     assert.equal(updated.bookingStatus, 'Completed');
+
+    updated = (await database.updateBooking(booking.id, {
+      depositAmount: 25,
+      additionalPayment: 0,
+      finalPayment: 0,
+      refundAmount: 0,
+      bookingStatus: 'Confirmed'
+    }, 'ci-test'))!;
+    assert.equal(updated.paymentStatus, 'Deposit Paid', 'deposit-only payments must retain the deposit-paid state');
+
+    updated = (await database.updateBooking(booking.id, {
+      depositAmount: 50,
+      additionalPayment: 10,
+      refundAmount: 0,
+      bookingStatus: 'Completed'
+    }, 'ci-test'))!;
+    assert.equal(updated.totalPaid, 60);
+    assert.equal(updated.paymentStatus, 'Partially Paid');
 
     const clientsAfterUpdate = await database.getClients('finance-test@example.invalid');
     assert.equal(clientsAfterUpdate[0].totalRevenue, 60);
@@ -108,6 +126,15 @@ async function main() {
 
     assert.equal(await database.deleteBooking(booking.id, 'ci-test'), true);
     assert.equal(await database.getBookingById(booking.id), null);
+    await assert.rejects(
+      () => database.createBooking({
+        clientName: 'Invalid Date Client',
+        date: '2026-02-30',
+        quoteAmount: 100
+      }, 'ci-test'),
+      (error: any) => error?.code === 'INVALID_FINANCIAL_VALUE'
+    );
+
     const clientsAfterDelete = await database.getClients('finance-test@example.invalid');
     assert.equal(clientsAfterDelete[0].bookingsCount, 0);
     assert.equal(clientsAfterDelete[0].completedShootsCount, 0);
