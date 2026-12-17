@@ -4,6 +4,7 @@ import fs from 'fs';
 import multer from 'multer';
 import { createServer as createViteServer } from 'vite';
 import { db } from './src/server/db';
+import { sendStorageAwareError } from './src/server/httpErrors';
 import { AdminUser } from './src/types';
 import { uploadPortfolioImage, MAX_FILE_SIZE_BYTES, checkStorageStatus } from './src/server/storageService';
 import {
@@ -22,17 +23,6 @@ import {
 
 interface AuthenticatedRequest extends Request {
   adminUser?: AdminUser;
-}
-
-function sendStorageAwareError(res: Response, err: any, fallbackMessage: string): void {
-  if (err?.code === 'STORAGE_UNAVAILABLE') {
-    res.status(503).json({
-      error: 'STORAGE_UNAVAILABLE',
-      message: 'Durable storage is temporarily unavailable. Please try again shortly.'
-    });
-    return;
-  }
-  res.status(500).json({ error: fallbackMessage });
 }
 
 function asyncRoute<T extends Request = Request>(
