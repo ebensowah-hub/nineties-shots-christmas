@@ -107,7 +107,7 @@ function generateReference(prefix: string = 'NS'): string {
 function roundNonNegativeMoney(value: unknown, fieldName: string, defaultValue: number = 0): number {
   if (value === undefined || value === null || value === '') return defaultValue;
   const amount = Number(value);
-  if (!Number.isFinite(amount) || amount < 0) {
+  if (!Number.isFinite(amount) || amount < 0 || amount > 1_000_000_000_000) {
     const error: any = new Error(fieldName + ' must be a finite, non-negative amount.');
     error.code = 'INVALID_FINANCIAL_VALUE';
     throw error;
@@ -2238,6 +2238,11 @@ class Database {
 
     if (updates.amount !== undefined) {
       expense.amount = roundNonNegativeMoney(updates.amount, 'Expense amount');
+      if (expense.amount <= 0) {
+        const error: any = new Error('Expense amount must be greater than zero.');
+        error.code = 'INVALID_FINANCIAL_VALUE';
+        throw error;
+      }
     }
     if (updates.date && /^\d{4}-\d{2}-\d{2}$/.test(updates.date)) {
       expense.date = updates.date;
