@@ -324,8 +324,8 @@ async function startServer() {
         metadata
       });
       res.json({ success: true });
-    } catch (err) {
-      res.status(500).json({ error: 'Failed to record event' });
+    } catch (err: any) {
+      sendStorageAwareError(res, err, 'Failed to record event');
     }
   });
 
