@@ -633,7 +633,9 @@ class Database {
     this.loadLocalStore();
 
     // Verify admin accounts in local store
-    const envResetPassword = (process.env.ADMIN_RESET_PASSWORD || process.env.ADMIN_INITIAL_PASSWORD)?.trim();
+    const envResetPassword = process.env.ADMIN_RESET_PASSWORD?.trim();
+    const envInitialPassword = process.env.ADMIN_INITIAL_PASSWORD?.trim();
+    const configuredInitialPassword = envResetPassword || envInitialPassword;
     const envAdminUsername = (process.env.ADMIN_USERNAME?.trim() || 'admin').toLowerCase();
 
     if (this.localStore.adminUsers.length === 0) {
@@ -641,8 +643,8 @@ class Database {
       let plainPassword = '';
       let generated = false;
 
-      if (envResetPassword && envResetPassword.length >= 8) {
-        plainPassword = envResetPassword;
+      if (configuredInitialPassword && configuredInitialPassword.length >= 8) {
+        plainPassword = configuredInitialPassword;
       } else {
         plainPassword = `NS-${crypto.randomBytes(6).toString('hex')}`;
         generated = true;
@@ -701,12 +703,30 @@ class Database {
         const adminCol = realDb.collection('adminUsers');
         const adminSnaps = await adminCol.get();
         if (adminSnaps.empty) {
-          if (process.env.NODE_ENV === 'production' && (!envResetPassword || envResetPassword.length < 8)) {
+          if (process.env.NODE_ENV === 'production' && (!configuredInitialPassword || configuredInitialPassword.length < 8)) {
             throw new Error('Production administrator provisioning requires ADMIN_INITIAL_PASSWORD or ADMIN_RESET_PASSWORD (minimum 8 characters) in the hosting secret store.');
           }
           console.log('[DB] Seeding administrator account into Firestore...');
           for (const a of this.localStore.adminUsers) {
             await adminCol.doc(a.id).set(sanitizeForFirestore(a));
+          }
+        } else if (envResetPassword && envResetPassword.length >= 8) {
+          const target = adminSnaps.docs.find((doc) => String(doc.data().username || '').toLowerCase() === envAdminUsername);
+          if (!target) {
+            throw new Error('ADMIN_RESET_PASSWORD was supplied, but ADMIN_USERNAME does not match an existing administrator. No account was changed.');
+          }
+          const existingAdmin = target.data() as StoredAdminUser;
+          if (!bcrypt.compareSync(envResetPassword, existingAdmin.passwordHash)) {
+            const passwordHash = bcrypt.hashSync(envResetPassword, bcrypt.genSaltSync(10));
+            await target.ref.update({ passwordHash, mustChangePassword: true });
+            const sessions = await realDb.collection('sessions').get();
+            const userSessions = sessions.docs.filter((doc) => doc.data().userId === existingAdmin.id);
+            if (userSessions.length > 0) {
+              const batch = realDb.batch();
+              userSessions.forEach((doc) => batch.delete(doc.ref));
+              await batch.commit();
+            }
+            console.log('[DB] Configured administrator password reset applied; existing sessions invalidated.');
           }
         }
 
