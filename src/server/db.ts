@@ -1456,13 +1456,22 @@ export class Database {
     if (!snap.exists) return null;
 
     const inq = snap.data() as Inquiry;
-    const oldStatus = inq.status;
-    const sanitized = sanitizeForFirestore(updates);
-    await ref.update(sanitized);
+    const allowedStatuses: InquiryStatus[] = ['New', 'Contacted', 'Quoted', 'Confirmed', 'Completed', 'Cancelled', 'Archived'];
+    const inquiryUpdates: Partial<Pick<Inquiry, 'status' | 'notes'>> = {};
+    if (updates.status !== undefined) {
+      if (!allowedStatuses.includes(updates.status)) {
+        const error: any = new Error('Invalid inquiry status.');
+        error.code = 'INVALID_FINANCIAL_VALUE';
+        throw error;
+      }
+      inquiryUpdates.status = updates.status;
+    }
+    if (updates.notes !== undefined) inquiryUpdates.notes = String(updates.notes).trim();
+    await ref.update(sanitizeForFirestore(inquiryUpdates));
 
-    const updated = { ...inq, ...updates };
-    if (updates.status && updates.status !== oldStatus) {
-      await this.addAuditLog('Inquiry Status Changed', adminUsername, 'inquiry', id, `Status updated from ${oldStatus} to ${updates.status}`);
+    const updated = { ...inq, ...inquiryUpdates };
+    if (inquiryUpdates.status && inquiryUpdates.status !== inq.status) {
+      await this.addAuditLog('Inquiry Status Changed', adminUsername, 'inquiry', id, `Status updated from ${inq.status} to ${inquiryUpdates.status}`);
     } else {
       await this.addAuditLog('Inquiry Updated', adminUsername, 'inquiry', id, 'Inquiry details/notes updated');
     }
@@ -1510,7 +1519,25 @@ export class Database {
     if (!snap.exists) return false;
 
     const inq = snap.data() as Inquiry;
+    let clientRef: any = null;
+    let clientSnap: any = null;
+    if (inq.clientId) {
+      clientRef = db.collection('clients').doc(inq.clientId);
+      clientSnap = await clientRef.get();
+      if (!clientSnap.exists) {
+        const error: any = new Error('Associated client record is missing; inquiry deletion was not committed.');
+        error.code = 'RECORD_NOT_FOUND';
+        throw error;
+      }
+    }
     await ref.delete();
+    if (clientRef && clientSnap) {
+      const client = clientSnap.data() as Client;
+      await clientRef.update({
+        inquiriesCount: Math.max(0, (client.inquiriesCount || 0) - 1),
+        updatedAt: new Date().toISOString()
+      });
+    }
     await this.addAuditLog('Inquiry Deleted', adminUsername, 'inquiry', id, `Deleted inquiry ref ${inq.reference}`);
     return true;
   }
