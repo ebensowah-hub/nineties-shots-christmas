@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,12 +13,57 @@ const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nineties-finance-test-'))
 process.env.DB_FILE_PATH = path.join(tempDir, 'db.json');
 
 async function main() {
-  const [{ Database }, firebaseApp, httpErrors, corsModule] = await Promise.all([
+  const [{ Database }, firebaseApp, httpErrors, corsModule, publicProtection, storageService] = await Promise.all([
     import('../src/server/db'),
     import('firebase-admin/app'),
     import('../src/server/httpErrors'),
-    import('../src/server/cors')
+    import('../src/server/cors'),
+    import('../src/server/publicProtection'),
+    import('../src/server/storageService')
   ]);
+  // Public endpoint protection: bounded input validation and per-IP limits.
+  assert.equal(publicProtection.readBoundedString('  Portrait  ', 'Shoot type', 20), 'Portrait');
+  assert.throws(() => publicProtection.readBoundedString(42, 'Full name', 20), /must be text/);
+  assert.throws(() => publicProtection.readBoundedString('x'.repeat(21), 'Full name', 20), /too long/);
+  const limiter = publicProtection.createPublicRateLimiter(2, 60_000, 'limited');
+  const limiterResponse = () => ({
+    statusCode: 200, headers: {} as Record<string, string>, body: null as any,
+    setHeader(name: string, value: string) { this.headers[name] = value; },
+    status(code: number) { this.statusCode = code; return this; },
+    json(body: unknown) { this.body = body; return this; }
+  });
+  let nextCalls = 0;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const response: any = limiterResponse();
+    limiter({ ip: '198.51.100.10', socket: {} } as any, response, () => { nextCalls += 1; });
+    if (attempt < 2) assert.equal(response.statusCode, 200);
+    else {
+      assert.equal(response.statusCode, 429, 'public limiter must reject requests beyond the configured threshold');
+      assert.ok(Number(response.headers['Retry-After']) > 0);
+    }
+  }
+  assert.equal(nextCalls, 2);
+  const otherIpResponse: any = limiterResponse();
+  limiter({ ip: '198.51.100.11', socket: {} } as any, otherIpResponse, () => { nextCalls += 1; });
+  assert.equal(otherIpResponse.statusCode, 200, 'rate limits must be isolated by client IP');
+
+  // Cloudinary must require all three explicit server-side credentials.
+  const cloudEnv = {
+    name: process.env.CLOUDINARY_CLOUD_NAME,
+    key: process.env.CLOUDINARY_API_KEY,
+    secret: process.env.CLOUDINARY_API_SECRET
+  };
+  delete process.env.CLOUDINARY_CLOUD_NAME;
+  process.env.CLOUDINARY_API_KEY = 'test-key';
+  process.env.CLOUDINARY_API_SECRET = 'test-secret';
+  assert.equal(storageService.getCloudinaryConfig().isConfigured, false, 'missing cloud name must not fall back to a hardcoded value');
+  process.env.CLOUDINARY_CLOUD_NAME = ' test-cloud ';
+  assert.equal(storageService.getCloudinaryConfig().cloudName, 'test-cloud');
+  assert.equal(storageService.getCloudinaryConfig().isConfigured, true);
+  if (cloudEnv.name === undefined) delete process.env.CLOUDINARY_CLOUD_NAME; else process.env.CLOUDINARY_CLOUD_NAME = cloudEnv.name;
+  if (cloudEnv.key === undefined) delete process.env.CLOUDINARY_API_KEY; else process.env.CLOUDINARY_API_KEY = cloudEnv.key;
+  if (cloudEnv.secret === undefined) delete process.env.CLOUDINARY_API_SECRET; else process.env.CLOUDINARY_API_SECRET = cloudEnv.secret;
+
   const database = new Database();
   try {
     await database.init();
@@ -313,6 +359,15 @@ async function main() {
 
     const auth = await database.authenticateAdmin('admin', 'LocalEmulatorTestOnly2026!');
     assert.equal(auth.success, true, 'emulator administrator should authenticate');
+    assert.ok(auth.token, 'login must return the raw bearer token to the client');
+    const expectedSessionId = crypto.createHash('sha256').update(auth.token!).digest('hex');
+    const firestoreForAuth = (database as any).firestore;
+    const storedAuthSession = await firestoreForAuth.collection('sessions').doc(expectedSessionId).get();
+    assert.equal(storedAuthSession.exists, true, 'session document ID must be the SHA-256 token hash');
+    assert.equal(Object.prototype.hasOwnProperty.call(storedAuthSession.data(), 'token'), false, 'raw bearer token must never be stored in session data');
+    assert.equal(storedAuthSession.data().id, expectedSessionId);
+    assert.ok(await database.validateSession(auth.token!), 'hashed session lookup must validate the original bearer token');
+    assert.equal(await database.validateSession('invalid-token'), null, 'unknown tokens must not validate');
     const passwordChange = await database.updateAdminPassword(
       auth.user!.id,
       'LocalEmulatorTestOnly2026!',
