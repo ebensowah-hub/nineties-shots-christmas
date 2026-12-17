@@ -503,7 +503,7 @@ async function startServer() {
       }
       res.json(updated);
     } catch (err) {
-      res.status(500).json({ error: 'Failed to update inquiry' });
+      sendOperationError(res, err, 'Failed to update inquiry');
     }
   });
 
@@ -551,12 +551,16 @@ async function startServer() {
   });
 
   app.delete('/api/admin/inquiries/:id', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
-    const success = await db.deleteInquiry(req.params.id, req.adminUser!.username);
-    if (!success) {
-      res.status(404).json({ error: 'Inquiry not found' });
-      return;
+    try {
+      const success = await db.deleteInquiry(req.params.id, req.adminUser!.username);
+      if (!success) {
+        res.status(404).json({ error: 'Inquiry not found' });
+        return;
+      }
+      res.json({ success: true });
+    } catch (err) {
+      sendOperationError(res, err, 'Failed to delete inquiry');
     }
-    res.json({ success: true });
   });
 
   // Bookings Management
@@ -696,7 +700,7 @@ async function startServer() {
       }
       res.json(updated);
     } catch (err) {
-      res.status(500).json({ error: 'Failed to update client' });
+      sendOperationError(res, err, 'Failed to update client');
     }
   });
 
