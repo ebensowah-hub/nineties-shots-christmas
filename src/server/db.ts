@@ -1964,7 +1964,7 @@ export class Database {
             .filter((doc: any) => doc.id !== id)
             .map((doc: any) => doc.data() as Booking)
             .filter((item: Booking) => item.clientId === client.id ||
-              (clientEmail && item.clientEmail && item.clientEmail.trim().toLowerCase() === clientEmail));
+              (!item.clientId && clientEmail && item.clientEmail && item.clientEmail.trim().toLowerCase() === clientEmail));
         }
 
         const audit = this.buildAuditLog('Booking Deleted', adminUsername, 'booking', id, 'Deleted booking ' + booking.bookingReference);
@@ -2015,7 +2015,7 @@ export class Database {
         const allBookingsSnaps = await db.collection('bookings').get();
         const remaining = allBookingsSnaps.docs
           .map(d => d.data() as Booking)
-          .filter(b => b.clientId === client.id || (client.email && b.clientEmail && b.clientEmail.trim().toLowerCase() === client.email.trim().toLowerCase()));
+          .filter(b => b.clientId === client.id || (!b.clientId && client.email && b.clientEmail && b.clientEmail.trim().toLowerCase() === client.email.trim().toLowerCase()));
 
         const bookingsCount = Math.max(0, remaining.length);
         const completedShootsCount = Math.max(0, remaining.filter(b => b.bookingStatus === 'Completed').length);
@@ -2109,7 +2109,13 @@ export class Database {
     if (!snap.exists) return null;
 
     const client = snap.data() as Client;
-    const sanitized = sanitizeForFirestore({ ...updates, updatedAt: new Date().toISOString() });
+    const profileUpdates: Partial<Pick<Client, 'name' | 'email' | 'phone' | 'whatsapp' | 'notes'>> = {};
+    for (const key of ['name', 'email', 'phone', 'whatsapp', 'notes'] as const) {
+      if (updates[key] !== undefined) {
+        (profileUpdates as any)[key] = typeof updates[key] === 'string' ? updates[key]!.trim() : updates[key];
+      }
+    }
+    const sanitized = sanitizeForFirestore({ ...profileUpdates, updatedAt: new Date().toISOString() });
     await ref.update(sanitized);
 
     const updated = { ...client, ...sanitized };
