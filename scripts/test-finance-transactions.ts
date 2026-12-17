@@ -52,6 +52,10 @@ async function main() {
       message: 'Automated Firestore transaction test'
     });
 
+    const clientsAfterInquiry = await database.getClients('finance-test@example.invalid');
+    assert.equal(clientsAfterInquiry.length, 1);
+    assert.equal(clientsAfterInquiry[0].inquiriesCount, 1, 'inquiry and client inquiry count must commit together');
+
     const booking = await database.createBooking({
       inquiryId: inquiry.id,
       clientName: inquiry.clientName,
