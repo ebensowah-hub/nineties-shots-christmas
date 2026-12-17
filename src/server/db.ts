@@ -104,6 +104,26 @@ function generateReference(prefix: string = 'NS'): string {
   return `${prefix}-${randomNum}`;
 }
 
+function roundNonNegativeMoney(value: unknown, fieldName: string, defaultValue: number = 0): number {
+  if (value === undefined || value === null || value === '') return defaultValue;
+  const amount = Number(value);
+  if (!Number.isFinite(amount) || amount < 0) {
+    const error: any = new Error(fieldName + ' must be a finite, non-negative amount.');
+    error.code = 'INVALID_FINANCIAL_VALUE';
+    throw error;
+  }
+  return Math.round((amount + Number.EPSILON) * 100) / 100;
+}
+
+function derivePaymentStatus(quote: number, collected: number, refund: number): PaymentStatus {
+  const netPaid = Math.max(0, Math.round((collected - refund + Number.EPSILON) * 100) / 100);
+  if (quote <= 0) return 'Not Set';
+  if (refund > 0 && netPaid === 0) return 'Refunded';
+  if (netPaid >= quote) return 'Paid';
+  if (netPaid > 0) return 'Partially Paid';
+  return 'Unpaid';
+}
+
 export function resolveDateFilter(
   timeRange: string = 'all',
   customStart?: string,
@@ -233,6 +253,48 @@ class Database {
       this.dbFilePath = path.join(dataDir, 'ninetiesshots_db.json');
     }
     return this.dbFilePath;
+  }
+
+  private async runProductionTransaction<T>(
+    operation: (transaction: any, firestore: Firestore) => Promise<T>
+  ): Promise<T> {
+    if (!isStrictStorageMode()) {
+      throw new Error('Production transaction helper cannot be used outside strict storage mode.');
+    }
+    if (!this.firestore || !this.firestoreAvailable) {
+      const unavailable: any = new Error('Durable Firestore storage is unavailable; financial operation was not committed.');
+      unavailable.code = 'STORAGE_UNAVAILABLE';
+      throw unavailable;
+    }
+    try {
+      return await this.firestore.runTransaction(async (transaction) => operation(transaction, this.firestore!));
+    } catch (err: any) {
+      if (['INVALID_FINANCIAL_VALUE', 'DUPLICATE_CONVERSION', 'RECORD_NOT_FOUND'].includes(err?.code)) {
+        throw err;
+      }
+      this.firestoreAvailable = false;
+      const unavailable: any = new Error('Firestore transaction failed; the financial operation was not committed.');
+      unavailable.code = 'STORAGE_UNAVAILABLE';
+      throw unavailable;
+    }
+  }
+
+  private buildAuditLog(
+    action: string,
+    adminUsername: string,
+    recordType: AuditLog['recordType'],
+    recordId: string | undefined,
+    details: string
+  ): AuditLog {
+    return {
+      id: 'log_' + Date.now() + '_' + crypto.randomBytes(4).toString('hex'),
+      action,
+      adminUsername,
+      recordType,
+      recordId: recordId || undefined,
+      details,
+      timestamp: new Date().toISOString()
+    };
   }
 
   private saveLocalStore(): void {
