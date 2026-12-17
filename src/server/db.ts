@@ -2173,7 +2173,7 @@ export class Database {
         const ref = firestore.collection('portfolio').doc(id);
         const snap = await transaction.get(ref);
         if (!snap.exists) return null;
-        const item = snap.data() as PortfolioItem;
+        const item = snap.data() as PortfolioItem & { isHero?: boolean };
         let portfolioSnap: any = null;
         const settingsRef = firestore.collection('settings').doc('global');
         const settingsSnap = await transaction.get(settingsRef);
