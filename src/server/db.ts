@@ -293,6 +293,7 @@ export class Database {
       if (['INVALID_FINANCIAL_VALUE', 'DUPLICATE_CONVERSION', 'RECORD_NOT_FOUND', 'FINANCIAL_RECORD_LOCKED'].includes(err?.code)) {
         throw err;
       }
+      console.error('[DB] Firestore transaction failure:', err?.code || 'UNKNOWN', err?.message || err);
       const unavailable: any = new Error('Firestore transaction failed; the database operation was not committed.');
       unavailable.code = 'STORAGE_UNAVAILABLE';
       throw unavailable;
