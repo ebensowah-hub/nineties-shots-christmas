@@ -2148,17 +2148,18 @@ export class Database {
         if (!snap.exists) return null;
         const item = snap.data() as PortfolioItem;
         let portfolioSnap: any = null;
-        let settingsSnap: any = null;
+        const settingsRef = firestore.collection('settings').doc('global');
+        const settingsSnap = await transaction.get(settingsRef);
         let currentHeroes: any = null;
-        if (item.isHero) {
+        const isSelectedHero = Boolean(item.isHero || (settingsSnap.exists && settingsSnap.data().heroImage === item.image));
+        if (isSelectedHero) {
           portfolioSnap = await transaction.get(firestore.collection('portfolio'));
-          settingsSnap = await transaction.get(firestore.collection('settings').doc('global'));
           currentHeroes = await transaction.get(firestore.collection('portfolio').where('isHero', '==', true));
           if (currentHeroes.size > 497) throw new Error('Too many existing hero flags to update safely.');
         }
         const audit = this.buildAuditLog('Portfolio Photo Deleted', adminUsername, 'portfolio', id, 'Deleted photograph: ' + item.title);
         transaction.delete(ref);
-        if (item.isHero && settingsSnap?.exists) {
+        if (isSelectedHero && settingsSnap?.exists) {
           const fallback = portfolioSnap.docs.find((doc: any) => doc.id !== id && doc.data().image);
           currentHeroes.docs.forEach((doc: any) => {
             if (doc.id !== id && (!fallback || doc.id !== fallback.id)) transaction.update(doc.ref, { isHero: false });
