@@ -7,6 +7,7 @@ on:
   pull_request:
     branches:
       - main
+      - integration/safe-backend-hardening
 
 permissions:
   contents: read
