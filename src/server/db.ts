@@ -701,6 +701,9 @@ class Database {
         const adminCol = realDb.collection('adminUsers');
         const adminSnaps = await adminCol.get();
         if (adminSnaps.empty) {
+          if (process.env.NODE_ENV === 'production' && (!envResetPassword || envResetPassword.length < 8)) {
+            throw new Error('Production administrator provisioning requires ADMIN_INITIAL_PASSWORD or ADMIN_RESET_PASSWORD (minimum 8 characters) in the hosting secret store.');
+          }
           console.log('[DB] Seeding administrator account into Firestore...');
           for (const a of this.localStore.adminUsers) {
             await adminCol.doc(a.id).set(sanitizeForFirestore(a));
@@ -848,6 +851,7 @@ class Database {
       await db.collection('sessions').doc(token).delete();
     } catch (err) {
       console.error('[DB] Error deleting session:', err);
+      if (process.env.NODE_ENV === 'production') throw err;
     }
   }
 
