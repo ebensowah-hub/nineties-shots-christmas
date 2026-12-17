@@ -12,7 +12,8 @@
     "predeploy": "npm run build && npm run check:prod",
     "preview": "vite preview",
     "clean": "rm -rf dist server-dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "test:finance": "tsx scripts/test-financial-integrity.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
