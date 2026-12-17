@@ -1189,6 +1189,29 @@ export class Database {
   }
 
   public async updateInquiry(id: string, updates: Partial<Inquiry>, adminUsername: string): Promise<Inquiry | null> {
+    if (isStrictStorageMode()) {
+      return this.runProductionTransaction(async (transaction, firestore) => {
+        const ref = firestore.collection('inquiries').doc(id);
+        const snap = await transaction.get(ref);
+        if (!snap.exists) return null;
+        const inquiry = snap.data() as Inquiry;
+        const sanitized = sanitizeForFirestore(updates);
+        const updated = { ...inquiry, ...updates };
+        const statusChanged = Boolean(updates.status && updates.status !== inquiry.status);
+        const audit = this.buildAuditLog(
+          statusChanged ? 'Inquiry Status Changed' : 'Inquiry Updated',
+          adminUsername,
+          'inquiry',
+          id,
+          statusChanged
+            ? `Status updated from ${inquiry.status} to ${updates.status}`
+            : 'Inquiry details/notes updated'
+        );
+        transaction.update(ref, sanitized);
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+        return updated;
+      });
+    }
     const db = this.getDB();
     const ref = db.collection('inquiries').doc(id);
     const snap = await ref.get();
@@ -1210,6 +1233,21 @@ export class Database {
   }
 
   public async deleteInquiry(id: string, adminUsername: string): Promise<boolean> {
+    if (isStrictStorageMode()) {
+      return this.runProductionTransaction(async (transaction, firestore) => {
+        const ref = firestore.collection('inquiries').doc(id);
+        const snap = await transaction.get(ref);
+        if (!snap.exists) return false;
+        const inquiry = snap.data() as Inquiry;
+        const audit = this.buildAuditLog(
+          'Inquiry Deleted', adminUsername, 'inquiry', id,
+          'Deleted inquiry ref ' + inquiry.reference
+        );
+        transaction.delete(ref);
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+        return true;
+      });
+    }
     const db = this.getDB();
     const ref = db.collection('inquiries').doc(id);
     const snap = await ref.get();
