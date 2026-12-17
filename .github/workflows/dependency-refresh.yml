@@ -28,9 +28,10 @@ jobs:
           npm install express@4.22.3
           npm audit fix || true
           bun install
-          bun update
+          bun update express firebase-admin multer vite
           bun audit fix || true
           bun audit
+          npm ci --include=dev
           bun install --frozen-lockfile
       - name: Report remaining advisories
         run: |
