@@ -356,6 +356,10 @@ async function main() {
     // storage is unavailable.
     (database as any).firestoreAvailable = false;
     await assert.rejects(
+      () => database.addAuditLog('Audit Failure Test', 'ci-test', 'settings', 'test', 'Must propagate storage failure'),
+      (error: any) => error?.code === 'STORAGE_UNAVAILABLE'
+    );
+    await assert.rejects(
       () => database.recordAnalyticsEvent({ eventType: 'page_view', path: '/test' }),
       (error: any) => error?.code === 'STORAGE_UNAVAILABLE'
     );
