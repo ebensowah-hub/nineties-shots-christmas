@@ -245,8 +245,22 @@ async function main() {
       budgetRange: 'GH₵200',
       message: 'Atomic inquiry update/delete test'
     });
-    const updatedInquiry = await database.updateInquiry(inquiryForAudit.id, { notes: 'Reviewed by admin' } as any, 'ci-test');
+    const updatedInquiry = await database.updateInquiry(inquiryForAudit.id, {
+      status: 'Contacted',
+      notes: 'Reviewed by admin',
+      convertedBookingId: 'forged-booking-id',
+      clientId: 'forged-client-id',
+      reference: 'FORGED-REFERENCE'
+    } as any, 'ci-test');
     assert.equal(updatedInquiry?.notes, 'Reviewed by admin');
+    assert.equal(updatedInquiry?.status, 'Contacted');
+    assert.equal(updatedInquiry?.clientId, inquiryForAudit.clientId, 'inquiry edits must not reassign the client');
+    assert.equal(updatedInquiry?.convertedBookingId, undefined, 'inquiry edits must not forge conversion state');
+    assert.equal(updatedInquiry?.reference, inquiryForAudit.reference, 'inquiry edits must not change the reference');
+    await assert.rejects(
+      () => database.updateInquiry(inquiryForAudit.id, { status: 'NotARealStatus' } as any, 'ci-test'),
+      (error: any) => error?.code === 'INVALID_FINANCIAL_VALUE'
+    );
     assert.equal(await database.deleteInquiry(inquiryForAudit.id, 'ci-test'), true);
     assert.equal(await database.getInquiryById(inquiryForAudit.id), null);
 
