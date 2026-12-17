@@ -2103,6 +2103,43 @@ class Database {
     data: Omit<Expense, 'id' | 'createdAt' | 'updatedAt'>,
     adminUsername: string
   ): Promise<Expense> {
+
+    if (isStrictStorageMode()) {
+      const id = 'exp_' + Date.now() + '_' + crypto.randomBytes(4).toString('hex');
+      const amt = roundNonNegativeMoney(data.amount, 'Expense amount');
+      if (amt <= 0) {
+        const error: any = new Error('Expense amount must be greater than zero.');
+        error.code = 'INVALID_FINANCIAL_VALUE';
+        throw error;
+      }
+      if (!data.description || !data.description.trim()) {
+        const error: any = new Error('Expense description is required.');
+        error.code = 'INVALID_FINANCIAL_VALUE';
+        throw error;
+      }
+      const now = new Date().toISOString();
+      const expense: Expense = {
+        id,
+        category: data.category || 'Other',
+        amount: amt,
+        date: data.date || now.split('T')[0],
+        description: data.description.trim(),
+        paymentMethod: data.paymentMethod || 'Mobile Money',
+        receiptRef: data.receiptRef ? data.receiptRef.trim() : undefined,
+        notes: data.notes ? data.notes.trim() : undefined,
+        createdAt: now,
+        updatedAt: now
+      };
+      await this.runProductionTransaction(async (transaction, firestore) => {
+        const audit = this.buildAuditLog(
+          'Expense Created', adminUsername, 'expense', id,
+          'Recorded expense of GH₵' + amt.toFixed(2) + ' (' + expense.category + ': ' + expense.description + ')'
+        );
+        transaction.set(firestore.collection('expenses').doc(id), sanitizeForFirestore(expense));
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+      });
+      return expense;
+    }
     const db = this.getDB();
     const id = `exp_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
     const amt = Math.max(0, Math.round(Number(data.amount || 0) * 100) / 100);
