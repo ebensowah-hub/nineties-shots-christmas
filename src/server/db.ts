@@ -1373,6 +1373,73 @@ class Database {
   }
 
   public async updateBooking(id: string, updates: Partial<Booking>, adminUsername: string): Promise<Booking | null> {
+    if (isStrictStorageMode()) {
+      return this.runProductionTransaction(async (transaction, firestore) => {
+        const bookingRef = firestore.collection('bookings').doc(id);
+        const bookingSnap = await transaction.get(bookingRef);
+        if (!bookingSnap.exists) return null;
+        const booking = bookingSnap.data() as Booking;
+        const merged: Booking = {
+          ...booking, ...updates,
+          id: booking.id, bookingReference: booking.bookingReference,
+          clientId: booking.clientId, createdAt: booking.createdAt
+        };
+        const allowedBookingStatuses: BookingStatus[] = ['Inquiry', 'Quoted', 'Awaiting Deposit', 'Confirmed', 'In Progress', 'Completed', 'Cancelled'];
+        if (!allowedBookingStatuses.includes(merged.bookingStatus)) {
+          const error: any = new Error('Invalid booking status.');
+          error.code = 'INVALID_FINANCIAL_VALUE';
+          throw error;
+        }
+        const quote = roundNonNegativeMoney(merged.quoteAmount, 'Quote amount');
+        const deposit = roundNonNegativeMoney(merged.depositAmount, 'Deposit amount');
+        const additional = roundNonNegativeMoney(merged.additionalPayment, 'Additional payment');
+        const finalP = roundNonNegativeMoney(merged.finalPayment, 'Final payment');
+        const refund = roundNonNegativeMoney(merged.refundAmount, 'Refund amount');
+        const collected = Math.round((deposit + additional + finalP + Number.EPSILON) * 100) / 100;
+        if (refund > collected) {
+          const error: any = new Error('Refund amount cannot exceed the total amount collected.');
+          error.code = 'INVALID_FINANCIAL_VALUE';
+          throw error;
+        }
+        const totalPaid = Math.max(0, Math.round((collected - refund + Number.EPSILON) * 100) / 100);
+        merged.quoteAmount = quote;
+        merged.depositAmount = deposit;
+        merged.additionalPayment = additional;
+        merged.finalPayment = finalP;
+        merged.refundAmount = refund;
+        merged.totalPaid = totalPaid;
+        merged.flaggedOverpayment = quote > 0 && totalPaid > quote;
+        merged.paymentStatus = derivePaymentStatus(quote, collected, refund);
+        merged.updatedAt = new Date().toISOString();
+
+        let clientRef: any = null;
+        let clientSnap: any = null;
+        if (booking.clientId) {
+          clientRef = firestore.collection('clients').doc(booking.clientId);
+          clientSnap = await transaction.get(clientRef);
+          if (!clientSnap.exists) {
+            const error: any = new Error('Associated client record is missing; booking update was not committed.');
+            error.code = 'RECORD_NOT_FOUND';
+            throw error;
+          }
+        }
+        const audit = this.buildAuditLog('Booking Updated', adminUsername, 'booking', booking.id, 'Updated booking ' + booking.bookingReference);
+        transaction.set(bookingRef, sanitizeForFirestore(merged));
+        if (clientRef && clientSnap) {
+          const client = clientSnap.data() as Client;
+          const completedDelta = (booking.bookingStatus !== 'Completed' && merged.bookingStatus === 'Completed') ? 1
+            : (booking.bookingStatus === 'Completed' && merged.bookingStatus !== 'Completed') ? -1 : 0;
+          transaction.update(clientRef, {
+            totalRevenue: Math.max(0, Math.round(((client.totalRevenue || 0) + (totalPaid - Number(booking.totalPaid || 0)) + Number.EPSILON) * 100) / 100),
+            completedShootsCount: Math.max(0, (client.completedShootsCount || 0) + completedDelta),
+            updatedAt: merged.updatedAt
+          });
+        }
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+        return merged;
+      });
+    }
+
     const db = this.getDB();
     const ref = db.collection('bookings').doc(id);
     const snap = await ref.get();
@@ -1385,12 +1452,18 @@ class Database {
     const merged = { ...booking, ...updates };
 
     // Recalculate financial breakdown
-    const quote = Math.max(0, Math.round(Number(merged.quoteAmount || 0) * 100) / 100);
-    const deposit = Math.max(0, Math.round(Number(merged.depositAmount || 0) * 100) / 100);
-    const additional = Math.max(0, Math.round(Number(merged.additionalPayment || 0) * 100) / 100);
-    const finalP = Math.max(0, Math.round(Number(merged.finalPayment || 0) * 100) / 100);
-    const refund = Math.max(0, Math.round(Number(merged.refundAmount || 0) * 100) / 100);
-    const totalPaid = Math.max(0, (deposit + additional + finalP) - refund);
+    const quote = roundNonNegativeMoney(merged.quoteAmount, 'Quote amount');
+    const deposit = roundNonNegativeMoney(merged.depositAmount, 'Deposit amount');
+    const additional = roundNonNegativeMoney(merged.additionalPayment, 'Additional payment');
+    const finalP = roundNonNegativeMoney(merged.finalPayment, 'Final payment');
+    const refund = roundNonNegativeMoney(merged.refundAmount, 'Refund amount');
+    const collected = Math.round((deposit + additional + finalP + Number.EPSILON) * 100) / 100;
+    if (refund > collected) {
+      const error: any = new Error('Refund amount cannot exceed the total amount collected.');
+      error.code = 'INVALID_FINANCIAL_VALUE';
+      throw error;
+    }
+    const totalPaid = Math.max(0, Math.round((collected - refund + Number.EPSILON) * 100) / 100);
 
     merged.quoteAmount = quote;
     merged.depositAmount = deposit;
@@ -1400,12 +1473,7 @@ class Database {
     merged.totalPaid = totalPaid;
     merged.flaggedOverpayment = quote > 0 && totalPaid > quote;
 
-    if (!updates.paymentStatus && quote > 0) {
-      if (refund > 0 && totalPaid === 0) merged.paymentStatus = 'Refunded';
-      else if (totalPaid >= quote) merged.paymentStatus = 'Paid';
-      else if (totalPaid > 0) merged.paymentStatus = totalPaid === deposit ? 'Deposit Paid' : 'Partially Paid';
-      else merged.paymentStatus = 'Unpaid';
-    }
+    merged.paymentStatus = derivePaymentStatus(quote, collected, refund);
 
     merged.updatedAt = new Date().toISOString();
 
