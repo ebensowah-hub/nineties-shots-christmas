@@ -13,9 +13,10 @@ const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nineties-finance-test-'))
 process.env.DB_FILE_PATH = path.join(tempDir, 'db.json');
 
 async function main() {
-  const [{ Database }, firebaseApp, httpErrors, corsModule, publicProtection, storageService] = await Promise.all([
+  const [{ Database }, firebaseApp, firestoreModule, httpErrors, corsModule, publicProtection, storageService] = await Promise.all([
     import('../src/server/db'),
     import('firebase-admin/app'),
+    import('firebase-admin/firestore'),
     import('../src/server/httpErrors'),
     import('../src/server/cors'),
     import('../src/server/publicProtection'),
@@ -419,6 +420,39 @@ async function main() {
     }, 'ci-test');
     assert.equal(await database.deleteBooking(zeroValueDraft.id, 'ci-test'), true);
     assert.equal(await database.getBookingById(zeroValueDraft.id), null);
+
+    // Legacy records without clientId must never be deleted by guessing ownership.
+    const firestore = firestoreModule.getFirestore(firebaseApp.getApps()[0]);
+    const legacyBookingId = 'legacy-unlinked-delete-guard';
+    await firestore.collection('bookings').doc(legacyBookingId).set({
+      id: legacyBookingId,
+      bookingReference: 'NS-LEGACY',
+      serviceId: 'legacy-service',
+      serviceTitle: 'Legacy unlinked draft',
+      date: '2026-12-22',
+      time: '10:00 AM',
+      location: 'Accra',
+      quoteAmount: 0,
+      depositAmount: 0,
+      additionalPayment: 0,
+      finalPayment: 0,
+      refundAmount: 0,
+      totalPaid: 0,
+      paymentStatus: 'Unpaid',
+      bookingStatus: 'Inquiry',
+      clientName: 'Legacy Client',
+      clientEmail: 'legacy-unlinked@example.invalid',
+      clientPhone: '+233200000011',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    });
+    await assert.rejects(
+      () => database.deleteBooking(legacyBookingId, 'ci-test'),
+      (error: any) => error?.code === 'CLIENT_LINK_REVIEW_REQUIRED'
+    );
+    assert.equal((await firestore.collection('bookings').doc(legacyBookingId).get()).exists, true,
+      'unlinked legacy booking must remain unchanged pending explicit client review');
+    await firestore.collection('bookings').doc(legacyBookingId).delete();
 
     await assert.rejects(
       () => database.createBooking({
