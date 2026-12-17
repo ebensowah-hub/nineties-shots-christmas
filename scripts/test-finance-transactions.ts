@@ -264,12 +264,25 @@ async function main() {
     assert.equal(await database.deleteInquiry(inquiryForAudit.id, 'ci-test'), true);
     assert.equal(await database.getInquiryById(inquiryForAudit.id), null);
 
+    const auth = await database.authenticateAdmin('admin', 'LocalEmulatorTestOnly2026!');
+    assert.equal(auth.success, true, 'emulator administrator should authenticate');
+    const passwordChange = await database.updateAdminPassword(
+      auth.user!.id,
+      'LocalEmulatorTestOnly2026!',
+      'LocalEmulatorUpdated2026!',
+      'ci-test'
+    );
+    assert.equal(passwordChange.success, true);
+    assert.equal(await database.validateSession(auth.token!), null, 'password change must revoke prior sessions');
+    assert.ok(await database.validateSession(passwordChange.newToken!), 'password change must issue a replacement session');
+    await database.deleteSession(passwordChange.newToken!);
+
     const auditLogs = await database.getAuditLogs();
-    for (const action of ['Booking Created', 'Booking Updated', 'Booking Deleted', 'Expense Created', 'Expense Updated', 'Expense Deleted', 'Inquiry Updated', 'Inquiry Deleted', 'Client Profile Updated']) {
+    for (const action of ['Booking Created', 'Booking Updated', 'Booking Deleted', 'Expense Created', 'Expense Updated', 'Expense Deleted', 'Inquiry Updated', 'Inquiry Deleted', 'Client Profile Updated', 'Password Changed']) {
       assert.ok(auditLogs.some(log => log.action === action), 'missing transactional audit record: ' + action);
     }
 
-    console.log('Firestore transaction tests passed: booking create/update/delete, duplicate conversion protection, client ledger reconciliation, expense CRUD, inquiry update/delete atomicity, audit atomicity, and invalid refund rollback.');
+    console.log('Firestore transaction tests passed: booking create/update/delete, duplicate conversion protection, client ledger reconciliation, expense CRUD, inquiry update/delete atomicity, atomic password/session rotation, audit atomicity, and invalid refund rollback.');
   } finally {
     await Promise.all(firebaseApp.getApps().map((app: any) => firebaseApp.deleteApp(app)));
     fs.rmSync(tempDir, { recursive: true, force: true });
