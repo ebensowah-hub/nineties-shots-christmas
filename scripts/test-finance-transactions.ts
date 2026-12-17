@@ -124,8 +124,26 @@ async function main() {
     assert.equal(await database.deleteExpense(expense.id, 'ci-test'), true);
     assert.equal(await database.getExpenseById(expense.id), null);
 
-    assert.equal(await database.deleteBooking(booking.id, 'ci-test'), true);
-    assert.equal(await database.getBookingById(booking.id), null);
+    await assert.rejects(
+      () => database.deleteBooking(booking.id, 'ci-test'),
+      (error: any) => error?.code === 'FINANCIAL_RECORD_LOCKED'
+    );
+    const protectedBooking = await database.getBookingById(booking.id);
+    assert.ok(protectedBooking, 'quoted/paid booking must remain in the ledger after a delete attempt');
+    assert.equal(protectedBooking?.totalPaid, 60);
+
+    const zeroValueDraft = await database.createBooking({
+      clientName: 'Finance Test Client',
+      clientEmail: 'finance-test@example.invalid',
+      clientPhone: '+233200000001',
+      serviceTitle: 'Unpriced draft',
+      date: '2026-12-21',
+      quoteAmount: 0,
+      bookingStatus: 'Inquiry'
+    }, 'ci-test');
+    assert.equal(await database.deleteBooking(zeroValueDraft.id, 'ci-test'), true);
+    assert.equal(await database.getBookingById(zeroValueDraft.id), null);
+
     await assert.rejects(
       () => database.createBooking({
         clientName: 'Invalid Date Client',
@@ -136,9 +154,9 @@ async function main() {
     );
 
     const clientsAfterDelete = await database.getClients('finance-test@example.invalid');
-    assert.equal(clientsAfterDelete[0].bookingsCount, 0);
-    assert.equal(clientsAfterDelete[0].completedShootsCount, 0);
-    assert.equal(clientsAfterDelete[0].totalRevenue, 0);
+    assert.equal(clientsAfterDelete[0].bookingsCount, 1);
+    assert.equal(clientsAfterDelete[0].completedShootsCount, 1);
+    assert.equal(clientsAfterDelete[0].totalRevenue, 60);
 
     const auditLogs = await database.getAuditLogs();
     for (const action of ['Booking Created', 'Booking Updated', 'Booking Deleted', 'Expense Created', 'Expense Updated', 'Expense Deleted']) {
