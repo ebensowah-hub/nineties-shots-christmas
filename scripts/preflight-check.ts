@@ -2,6 +2,7 @@
 import { spawn } from 'child_process';
 import path from 'path';
 import fs from 'fs';
+import os from 'os';
 
 interface CheckResult {
   step: string;
@@ -62,10 +63,10 @@ async function runPreflight() {
   // 3. Check dist output
   const distDir = path.join(cwd, 'dist');
   const distIndex = path.join(distDir, 'index.html');
-  const distServer = path.join(distDir, 'server.cjs');
+  const distServer = path.join(cwd, 'server-dist', 'server.cjs');
 
   if (fs.existsSync(distIndex) && fs.existsSync(distServer)) {
-    logCheck('Production Bundle', 'PASS', 'dist/index.html and dist/server.cjs present');
+    logCheck('Production Bundle', 'PASS', 'dist/index.html and server-dist/server.cjs present');
 
     // Verify assets referenced in index.html exist
     const htmlContent = fs.readFileSync(distIndex, 'utf-8');
@@ -90,14 +91,17 @@ async function runPreflight() {
 
   // 4. Test Production Server Startup with dynamic PORT on 0.0.0.0
   const TEST_PORT = 4192;
+  const testDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nineties-preflight-'));
   console.log(`\nStarting production simulation on 0.0.0.0:${TEST_PORT}...`);
 
-  const serverProc = spawn('node', ['dist/server.cjs'], {
+  const serverProc = spawn('node', ['server-dist/server.cjs'], {
+    // Deliberately do not inherit production secrets, cloud credentials, or database settings.
     env: {
-      ...process.env,
+      PATH: process.env.PATH || '',
+      HOME: process.env.HOME || '',
       PORT: String(TEST_PORT),
       NODE_ENV: 'production',
-      ADMIN_INITIAL_PASSWORD: process.env.ADMIN_INITIAL_PASSWORD || 'PreflightAdminTest2026!'
+      DATA_DIR_PATH: testDataDir
     }
   });
 
@@ -190,7 +194,17 @@ async function runPreflight() {
       }
     }
 
-    // G. API 404 Guard
+    // G. Backend bundle paths must never be served publicly.
+    for (const protectedPath of ['/server.cjs', '/server.cjs.map']) {
+      const protectedRes = await fetch(`http://127.0.0.1:${TEST_PORT}${protectedPath}`);
+      if (protectedRes.status === 404) {
+        logCheck(`Backend File Exposure ${protectedPath}`, 'PASS', 'HTTP 404');
+      } else {
+        logCheck(`Backend File Exposure ${protectedPath}`, 'FAIL', `Unexpected HTTP ${protectedRes.status}`);
+      }
+    }
+
+    // H. API 404 Guard
     const bogusApiRes = await fetch(`http://127.0.0.1:${TEST_PORT}/api/nonexistent-route-guard-test`);
     const bogusApiJson: any = await bogusApiRes.json();
     if (bogusApiRes.status === 404 && bogusApiJson.error === 'API_ENDPOINT_NOT_FOUND') {
@@ -225,6 +239,7 @@ async function runPreflight() {
     logCheck('Production Runtime Check', 'FAIL', `Connection refused or runtime error: ${err.message}`);
   } finally {
     serverProc.kill('SIGTERM');
+    fs.rmSync(testDataDir, { recursive: true, force: true });
   }
 
   console.log('\n======================================================================');
