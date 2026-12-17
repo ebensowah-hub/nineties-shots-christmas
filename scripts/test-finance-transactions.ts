@@ -278,7 +278,7 @@ async function main() {
     await database.deleteSession(passwordChange.newToken!);
 
     const auditLogs = await database.getAuditLogs();
-    for (const action of ['Booking Created', 'Booking Updated', 'Booking Deleted', 'Expense Created', 'Expense Updated', 'Expense Deleted', 'Inquiry Updated', 'Inquiry Deleted', 'Client Profile Updated', 'Password Changed']) {
+    for (const action of ['Booking Created', 'Booking Updated', 'Booking Deleted', 'Expense Created', 'Expense Updated', 'Expense Deleted', 'Inquiry Status Changed', 'Inquiry Deleted', 'Client Profile Updated', 'Password Changed']) {
       assert.ok(auditLogs.some(log => log.action === action), 'missing transactional audit record: ' + action);
     }
 
