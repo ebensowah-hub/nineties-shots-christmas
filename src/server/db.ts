@@ -1133,6 +1133,70 @@ export class Database {
   }
 
   public async createInquiry(form: InquiryFormData): Promise<Inquiry> {
+    if (isStrictStorageMode()) {
+      const now = new Date().toISOString();
+      const reference = generateReference('NS');
+      const inquiryId = `inq_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+      return this.runProductionTransaction(async (transaction, firestore) => {
+        const clientsSnap = await transaction.get(firestore.collection('clients'));
+        const cleanEmail = (form.email || '').trim().toLowerCase();
+        const cleanPhone = (form.phoneOrWhatsapp || '').replace(/[^0-9]/g, '');
+        const existingDoc = clientsSnap.docs.find((doc: any) => {
+          const candidate = doc.data() as Client;
+          const emailMatch = cleanEmail && (candidate.email || '').trim().toLowerCase() === cleanEmail;
+          const phoneMatch = cleanPhone && (candidate.phone || '').replace(/[^0-9]/g, '') === cleanPhone;
+          return Boolean(emailMatch || phoneMatch);
+        });
+        const clientRef = existingDoc
+          ? existingDoc.ref
+          : firestore.collection('clients').doc(`cli_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`);
+        const existingClient = existingDoc ? existingDoc.data() as Client : null;
+        const client: Client = {
+          ...(existingClient || {
+            id: clientRef.id,
+            name: form.fullName.trim(),
+            email: (form.email || '').trim(),
+            phone: (form.phoneOrWhatsapp || '').trim(),
+            whatsapp: (form.phoneOrWhatsapp || '').trim(),
+            notes: '',
+            inquiriesCount: 0,
+            bookingsCount: 0,
+            completedShootsCount: 0,
+            totalRevenue: 0,
+            createdAt: now
+          }),
+          email: existingClient?.email || (form.email || '').trim(),
+          phone: existingClient?.phone || (form.phoneOrWhatsapp || '').trim(),
+          whatsapp: existingClient?.whatsapp || (form.phoneOrWhatsapp || '').trim(),
+          inquiriesCount: (existingClient?.inquiriesCount || 0) + 1,
+          updatedAt: now
+        };
+        const inquiry: Inquiry = {
+          id: inquiryId,
+          reference,
+          clientName: form.fullName.trim(),
+          email: (form.email || '').trim(),
+          phone: (form.phoneOrWhatsapp || '').trim(),
+          shootType: form.shootType || 'Editorial & Fashion',
+          preferredDate: form.preferredDate || '',
+          location: form.location || '',
+          budgetRange: form.budgetRange || 'Custom Scoping',
+          message: form.message || '',
+          submittedAt: now,
+          status: 'New',
+          notes: '',
+          clientId: client.id
+        };
+        const audit = this.buildAuditLog(
+          'New Inquiry Received', 'visitor', 'inquiry', inquiry.id,
+          'Inquiry ref: ' + reference + ' from ' + form.fullName
+        );
+        transaction.set(clientRef, sanitizeForFirestore(client));
+        transaction.set(firestore.collection('inquiries').doc(inquiry.id), sanitizeForFirestore(inquiry));
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+        return inquiry;
+      });
+    }
     const db = this.getDB();
     const client = await this.findOrCreateClient(form.fullName, form.email, form.phoneOrWhatsapp);
     const newCount = (client.inquiriesCount || 0) + 1;
