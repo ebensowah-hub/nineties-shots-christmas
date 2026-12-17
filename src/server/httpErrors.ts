@@ -36,6 +36,13 @@ export function sendStorageAwareError(res: Response, err: any, fallbackMessage: 
     });
     return;
   }
+  if (err?.code === 'CLIENT_LINK_REVIEW_REQUIRED') {
+    res.status(409).json({
+      error: 'CLIENT_LINK_REVIEW_REQUIRED',
+      message: err?.message || 'This legacy booking needs an explicit client-link review before the operation can continue.'
+    });
+    return;
+  }
   if (err?.code === 'FINANCIAL_RECORD_LOCKED' || err?.code === 'DUPLICATE_CONVERSION') {
     res.status(409).json({
       error: err.code,
