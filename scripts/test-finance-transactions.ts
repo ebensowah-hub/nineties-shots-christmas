@@ -110,6 +110,22 @@ async function main() {
     httpErrors.sendStorageAwareError(storageErrorResponse, { code: 'STORAGE_UNAVAILABLE' }, 'fallback');
     assert.equal(storageErrorResponse.statusCode, 503, 'storage failures must map to HTTP 503');
     assert.equal(storageErrorResponse.body.error, 'STORAGE_UNAVAILABLE');
+    const oversizedBodyResponse: any = {
+      statusCode: 0, body: null,
+      status(code: number) { this.statusCode = code; return this; },
+      json(body: unknown) { this.body = body; return this; }
+    };
+    httpErrors.sendStorageAwareError(oversizedBodyResponse, { type: 'entity.too.large', status: 413 }, 'fallback');
+    assert.equal(oversizedBodyResponse.statusCode, 413, 'oversized JSON bodies must return HTTP 413');
+    assert.equal(oversizedBodyResponse.body.error, 'PAYLOAD_TOO_LARGE');
+    const malformedJsonResponse: any = {
+      statusCode: 0, body: null,
+      status(code: number) { this.statusCode = code; return this; },
+      json(body: unknown) { this.body = body; return this; }
+    };
+    httpErrors.sendStorageAwareError(malformedJsonResponse, { type: 'entity.parse.failed', status: 400 }, 'fallback');
+    assert.equal(malformedJsonResponse.statusCode, 400, 'malformed JSON must return HTTP 400');
+    assert.equal(malformedJsonResponse.body.error, 'INVALID_JSON');
     const genericErrorResponse: any = {
       statusCode: 0,
       body: null,
