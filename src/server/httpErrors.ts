@@ -15,6 +15,13 @@ export function sendStorageAwareError(res: Response, err: any, fallbackMessage: 
     });
     return;
   }
+  if (err?.code === 'CLIENT_IDENTITY_CONFLICT') {
+    res.status(409).json({
+      error: 'CLIENT_IDENTITY_CONFLICT',
+      message: 'The supplied email and phone identify different client records. Please review the client details before continuing.'
+    });
+    return;
+  }
   if (err?.code === 'STORAGE_UNAVAILABLE') {
     res.status(503).json({
       error: 'STORAGE_UNAVAILABLE',
