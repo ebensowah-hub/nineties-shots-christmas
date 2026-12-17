@@ -103,6 +103,20 @@ async function main() {
     assert.equal(clientsAfterUpdate[0].totalRevenue, 60);
     assert.equal(clientsAfterUpdate[0].completedShootsCount, 1);
 
+    await database.createBooking({
+      clientName: 'Cancelled Test Client',
+      clientEmail: 'cancelled-test@example.invalid',
+      clientPhone: '+233200000002',
+      serviceTitle: 'Cancelled unpaid booking',
+      date: '2026-12-22',
+      quoteAmount: 100,
+      bookingStatus: 'Cancelled'
+    }, 'ci-test');
+    const dashboardStats = await database.getDashboardStats();
+    assert.equal(dashboardStats.totalRevenue, 100, 'cancelled unpaid quote must not count as revenue');
+    assert.equal(dashboardStats.paidRevenue, 60);
+    assert.equal(dashboardStats.outstandingRevenue, 40, 'cancelled unpaid quote must not count as outstanding');
+
     await assert.rejects(
       () => database.updateBooking(booking.id, { refundAmount: 1000 }, 'ci-test'),
       (error: any) => error?.code === 'INVALID_FINANCIAL_VALUE'
