@@ -1197,7 +1197,7 @@ async function startServer() {
   });
 
   // ==================== VITE & STATIC SERVING ====================
-  if (process.env.NODE_ENV !== 'production') {
+  if (process.env.NODE_ENV !== 'production' && process.env.SERVE_BUILT_FRONTEND !== 'true') {
     const vite = await createViteServer({
       server: { middlewareMode: true, host: '0.0.0.0', port: 3000 },
       appType: 'spa',
