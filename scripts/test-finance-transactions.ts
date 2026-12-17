@@ -308,6 +308,7 @@ async function main() {
     assert.equal(await database.setHeroImage(portfolioItem.id, 'ci-test'), true);
     assert.equal(await database.setPhotographerPortrait('https://example.invalid/portrait.jpg', 'Portrait test', 'ci-test'), true);
     assert.equal(await database.deletePortfolioItem(portfolioItem.id, 'ci-test'), true);
+    assert.notEqual((await database.getSettings()).heroImage, portfolioItem.image, 'deleting the selected hero must choose a fallback or clear the stale hero URL');
 
     const settingsBefore = await database.getSettings();
     const updatedSettings = await database.updateSettings({ tagline: 'Transaction audit test' }, 'ci-test');
