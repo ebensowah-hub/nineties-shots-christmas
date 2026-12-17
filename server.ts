@@ -557,10 +557,14 @@ async function startServer() {
 
   // Bookings Management
   app.get('/api/admin/bookings', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
-    const search = req.query.search as string;
-    const status = req.query.status as string;
-    const bookings = await db.getBookings(search, status);
-    res.json(bookings);
+    try {
+      const search = req.query.search as string;
+      const status = req.query.status as string;
+      const bookings = await db.getBookings(search, status);
+      res.json(bookings);
+    } catch (err) {
+      sendOperationError(res, err, 'Failed to retrieve bookings');
+    }
   });
 
   app.post('/api/admin/bookings', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
@@ -588,12 +592,16 @@ async function startServer() {
   });
 
   app.get('/api/admin/bookings/:id', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
-    const booking = await db.getBookingById(req.params.id);
-    if (!booking) {
-      res.status(404).json({ error: 'Booking not found' });
-      return;
+    try {
+      const booking = await db.getBookingById(req.params.id);
+      if (!booking) {
+        res.status(404).json({ error: 'Booking not found' });
+        return;
+      }
+      res.json(booking);
+    } catch (err) {
+      sendOperationError(res, err, 'Failed to retrieve booking');
     }
-    res.json(booking);
   });
 
   app.patch('/api/admin/bookings/:id', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
