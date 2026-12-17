@@ -732,7 +732,7 @@ async function main() {
     const previewLifecycleInquiry = await database.createInquiry({
       fullName: 'Preview Lifecycle Client',
       email: 'preview-lifecycle@example.invalid',
-      phoneOrWhatsapp: '+233200000088',
+      phoneOrWhatsapp: '+233200000089',
       shootType: 'Portrait',
       preferredDate: '2026-12-29',
       location: 'Accra',
