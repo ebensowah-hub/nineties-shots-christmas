@@ -1215,6 +1215,11 @@ async function startServer() {
       }
     }));
 
+    // Never expose server-side bundles or source maps through the public static/SPA routes.
+    app.get(['/server.cjs', '/server.cjs.map'], (_req, res) => {
+      res.status(404).type('text/plain').send('Not found');
+    });
+
     // Asset 404 Protection:
     // Any request to /assets/* that did not match a real file in dist/assets must return HTTP 404.
     // They must NEVER fall through to index.html (preventing MIME type rejection: text/html instead of JS).
