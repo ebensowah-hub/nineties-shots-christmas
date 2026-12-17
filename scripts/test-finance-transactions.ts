@@ -21,6 +21,26 @@ async function main() {
     await database.init();
     assert.equal(await database.isHealthy(), true, 'Firestore emulator should be healthy');
 
+    // A failed conversion must not persist a newly-created client outside the
+    // booking transaction.
+    await assert.rejects(
+      () => database.createBooking({
+        inquiryId: 'missing-inquiry-for-rollback-test',
+        clientName: 'Orphan Prevention Client',
+        clientEmail: 'orphan-prevention@example.invalid',
+        clientPhone: '+233200000099',
+        serviceTitle: 'Must not commit',
+        date: '2026-12-24',
+        quoteAmount: 100
+      }, 'ci-test'),
+      (error: any) => error?.code === 'RECORD_NOT_FOUND'
+    );
+    assert.equal(
+      (await database.getClients('orphan-prevention@example.invalid')).length,
+      0,
+      'failed booking transaction must not leave an orphan client'
+    );
+
     const inquiry = await database.createInquiry({
       fullName: 'Finance Test Client',
       email: 'finance-test@example.invalid',
