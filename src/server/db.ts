@@ -272,7 +272,7 @@ class Database {
           if (!projectId && config.projectId) {
             projectId = config.projectId;
           }
-          if (config.firestoreDatabaseId) {
+          if (!process.env.FIRESTORE_DATABASE_ID && config.firestoreDatabaseId) {
             databaseId = config.firestoreDatabaseId;
           }
         } catch (e) {
@@ -281,12 +281,32 @@ class Database {
       }
 
       const existingApps = adminApp.getApps();
-      if (existingApps.length > 0) {
-        this.app = existingApps[0];
+      const defaultApp = existingApps.find((candidate) => candidate.name === '[DEFAULT]');
+      if (defaultApp) {
+        this.app = defaultApp;
       } else {
-        this.app = adminApp.initializeApp({
-          projectId: projectId || undefined
-        });
+        const serviceAccountJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+        if (serviceAccountJson) {
+          const serviceAccount = JSON.parse(serviceAccountJson);
+          if (!serviceAccount.project_id || !serviceAccount.client_email || !serviceAccount.private_key) {
+            throw new Error('FIREBASE_SERVICE_ACCOUNT_JSON is missing project_id, client_email, or private_key.');
+          }
+          if (projectId && serviceAccount.project_id !== projectId) {
+            throw new Error('FIREBASE_SERVICE_ACCOUNT_JSON project_id does not match FIREBASE_PROJECT_ID.');
+          }
+          this.app = adminApp.initializeApp({
+            credential: adminApp.cert({
+              projectId: serviceAccount.project_id,
+              clientEmail: serviceAccount.client_email,
+              privateKey: String(serviceAccount.private_key).replace(/\\n/g, '\n')
+            }),
+            projectId: serviceAccount.project_id
+          });
+        } else {
+          this.app = adminApp.initializeApp({
+            projectId: projectId || undefined
+          });
+        }
       }
 
       this.firestore = databaseId && databaseId !== '(default)'
