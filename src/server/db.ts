@@ -121,12 +121,12 @@ function isValidDateOnly(value: string): boolean {
   return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
 }
 
-function derivePaymentStatus(quote: number, collected: number, refund: number): PaymentStatus {
+function derivePaymentStatus(quote: number, collected: number, refund: number, deposit: number): PaymentStatus {
   const netPaid = Math.max(0, Math.round((collected - refund + Number.EPSILON) * 100) / 100);
   if (quote <= 0) return 'Not Set';
   if (refund > 0 && netPaid === 0) return 'Refunded';
   if (netPaid >= quote) return 'Paid';
-  if (netPaid > 0) return 'Partially Paid';
+  if (netPaid > 0) return netPaid === deposit ? 'Deposit Paid' : 'Partially Paid';
   return 'Unpaid';
 }
 
@@ -1226,7 +1226,7 @@ export class Database {
       throw error;
     }
     const totalPaid = Math.max(0, Math.round((collected - refund + Number.EPSILON) * 100) / 100);
-    const paymentStatus: PaymentStatus = derivePaymentStatus(quote, collected, refund);
+    const paymentStatus: PaymentStatus = derivePaymentStatus(quote, collected, refund, deposit);
     const allowedBookingStatuses: BookingStatus[] = ['Inquiry', 'Quoted', 'Awaiting Deposit', 'Confirmed', 'In Progress', 'Completed', 'Cancelled'];
     if (data.bookingStatus && !allowedBookingStatuses.includes(data.bookingStatus)) {
       const error: any = new Error('Invalid booking status.');
@@ -1453,7 +1453,7 @@ export class Database {
         merged.refundAmount = refund;
         merged.totalPaid = totalPaid;
         merged.flaggedOverpayment = quote > 0 && totalPaid > quote;
-        merged.paymentStatus = derivePaymentStatus(quote, collected, refund);
+        merged.paymentStatus = derivePaymentStatus(quote, collected, refund, deposit);
         merged.updatedAt = new Date().toISOString();
 
         let clientRef: any = null;
