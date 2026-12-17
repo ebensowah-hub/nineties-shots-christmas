@@ -693,7 +693,9 @@ async function main() {
         clientPhone: previewInquiry.phone,
         serviceTitle: 'Preview transactional conversion',
         date: '2026-12-28',
-        quoteAmount: 200
+        // Keep this fixture non-financial so deletion reaches the missing-client
+        // integrity guard instead of correctly stopping at the ledger lock.
+        quoteAmount: 0
       }, 'ci-test');
       assert.equal(previewBooking.clientId, previewInquiry.clientId,
         'non-strict inquiry conversion must preserve the inquiry client relationship');
