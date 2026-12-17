@@ -1075,7 +1075,7 @@ export class Database {
   }
 
   public async revokeAllSessions(userId: string, adminUsername: string = 'admin'): Promise<number> {
-    if (isStrictStorageMode() || data.inquiryId) {
+    if (isStrictStorageMode()) {
       return this.runProductionTransaction(async (transaction, firestore) => {
         const sessionsSnap = await transaction.get(firestore.collection('sessions'));
         const userSessions = sessionsSnap.docs.filter((doc: any) => (doc.data() as Session).userId === userId);
@@ -1579,7 +1579,7 @@ export class Database {
       updatedAt: now
     };
 
-    if (isStrictStorageMode()) {
+    if (isStrictStorageMode() || data.inquiryId) {
       return this.runProductionTransaction(async (transaction, firestore) => {
         // Validate and read every related record before making any writes. In
         // particular, client creation must share this transaction so a failed
