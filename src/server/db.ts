@@ -2459,7 +2459,7 @@ export class Database {
 
     const db = this.getDB();
     const ref = db.collection('settings').doc('global');
-    await ref.update(sanitizeForFirestore(updates));
+    await ref.update(sanitizeForFirestore(settingsUpdates));
     const snap = await ref.get();
     await this.addAuditLog('Settings Updated', adminUsername, 'settings', 'global', 'Updated contact, socials, or brand settings');
     return snap.data() as DatabaseSchema['settings'];
