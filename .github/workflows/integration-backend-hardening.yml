@@ -29,5 +29,11 @@ jobs:
           node -e "const a=require(process.env.RUNNER_TEMP + '/npm-audit.json'); for (const [name,v] of Object.entries(a.vulnerabilities || {})) { const advisories=(v.via || []).filter(x => typeof x === 'object').map(x => ({title:x.title,url:x.url,range:x.range})); console.log(JSON.stringify({name,severity:v.severity,isDirect:v.isDirect,range:v.range,fixAvailable:v.fixAvailable,advisories})); }"
       - run: npm run lint
       - run: npm run test:finance
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Test atomic finance operations against Firestore emulator
+        run: npx --yes firebase-tools@14 emulators:exec --only firestore --project demo-nineties-shots-finance --non-interactive "npm run test:finance:transactions"
       - run: npm run build
       - run: npm run check:prod
