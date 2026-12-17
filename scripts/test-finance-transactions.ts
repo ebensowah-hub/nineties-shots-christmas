@@ -110,6 +110,15 @@ async function main() {
     httpErrors.sendStorageAwareError(storageErrorResponse, { code: 'STORAGE_UNAVAILABLE' }, 'fallback');
     assert.equal(storageErrorResponse.statusCode, 503, 'storage failures must map to HTTP 503');
     assert.equal(storageErrorResponse.body.error, 'STORAGE_UNAVAILABLE');
+    const identityConflictResponse: any = {
+      statusCode: 0, body: null,
+      status(code: number) { this.statusCode = code; return this; },
+      json(body: unknown) { this.body = body; return this; }
+    };
+    httpErrors.sendStorageAwareError(identityConflictResponse, { code: 'CLIENT_IDENTITY_CONFLICT' }, 'fallback');
+    assert.equal(identityConflictResponse.statusCode, 409, 'ambiguous client identity must return HTTP 409');
+    assert.equal(identityConflictResponse.body.error, 'CLIENT_IDENTITY_CONFLICT');
+
     const oversizedBodyResponse: any = {
       statusCode: 0, body: null,
       status(code: number) { this.statusCode = code; return this; },
