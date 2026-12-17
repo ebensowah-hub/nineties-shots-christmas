@@ -1235,6 +1235,18 @@ class Database {
       throw error;
     }
     const bookingStatus: BookingStatus = data.bookingStatus || 'Confirmed';
+    const originalAmount = data.originalAmount !== undefined && data.originalAmount !== null
+      ? roundNonNegativeMoney(data.originalAmount, 'Original amount') : undefined;
+    let exchangeRate: number | undefined;
+    if (data.exchangeRate !== undefined && data.exchangeRate !== null) {
+      exchangeRate = Number(data.exchangeRate);
+      if (!Number.isFinite(exchangeRate) || exchangeRate <= 0) {
+        const error: any = new Error('Exchange rate must be a finite positive number.');
+        error.code = 'INVALID_FINANCIAL_VALUE';
+        throw error;
+      }
+      exchangeRate = Math.round(exchangeRate * 10000) / 10000;
+    }
 
     const booking: Booking = {
       id: `bk_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
@@ -1249,9 +1261,9 @@ class Database {
       time: data.time || '10:00 AM',
       location: data.location || 'Studio',
       quoteAmount: quote,
-      originalAmount: data.originalAmount !== undefined ? Number(data.originalAmount) : (data.originalCurrency && data.originalCurrency !== 'GHS' ? Number(data.originalAmount) : undefined),
+      originalAmount,
       originalCurrency: data.originalCurrency ? String(data.originalCurrency).toUpperCase() : undefined,
-      exchangeRate: data.exchangeRate !== undefined ? Number(data.exchangeRate) : undefined,
+      exchangeRate,
       rateType: data.rateType || (data.exchangeRate ? 'live' : undefined),
       convertedAt: data.convertedAt || (data.originalCurrency && data.originalCurrency !== 'GHS' ? new Date().toISOString() : undefined),
       depositAmount: deposit,
@@ -1447,9 +1459,22 @@ class Database {
 
     const booking = snap.data() as Booking;
     const oldStatus = booking.bookingStatus;
-    const oldPaid = Number(booking.totalPaid || 0);
+    const oldPaid = Number.isFinite(Number(booking.totalPaid)) ? Number(booking.totalPaid) : 0;
 
-    const merged = { ...booking, ...updates };
+    const merged = {
+      ...booking,
+      ...updates,
+      id: booking.id,
+      bookingReference: booking.bookingReference,
+      clientId: booking.clientId,
+      createdAt: booking.createdAt
+    };
+    const allowedBookingStatuses: BookingStatus[] = ['Inquiry', 'Quoted', 'Awaiting Deposit', 'Confirmed', 'In Progress', 'Completed', 'Cancelled'];
+    if (!allowedBookingStatuses.includes(merged.bookingStatus)) {
+      const error: any = new Error('Invalid booking status.');
+      error.code = 'INVALID_FINANCIAL_VALUE';
+      throw error;
+    }
 
     // Recalculate financial breakdown
     const quote = roundNonNegativeMoney(merged.quoteAmount, 'Quote amount');
