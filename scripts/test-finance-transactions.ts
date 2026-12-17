@@ -291,13 +291,23 @@ async function main() {
     // remain consistent in the production-style Firestore transaction path.
     const nestedService = await database.addService({
       title: 'Nested Array Sanitizer Test',
-      highlights: [{ label: 'cleaned', optionalValue: undefined }]
+      highlights: [[{ label: 'cleaned', optionalValue: undefined }, undefined]] as any
     } as any, 'ci-test');
     const storedNestedService = (await database.getServices(true)).find(item => item.id === nestedService.id) as any;
-    assert.deepEqual(storedNestedService.highlights, [{ label: 'cleaned' }], 'undefined object properties inside arrays must be removed before Firestore writes');
+    assert.deepEqual(storedNestedService.highlights, [[{ label: 'cleaned' }, null]], 'nested arrays must strip undefined object properties and convert undefined array slots to null');
     const updatedService = await database.updateService(nestedService.id, { tagline: 'Updated transactionally' }, 'ci-test');
     assert.equal(updatedService?.tagline, 'Updated transactionally');
     assert.equal(await database.deleteService(nestedService.id, 'ci-test'), true);
+
+    // Portfolio and media settings must commit with their audit records.
+    const portfolioItem = await database.addPortfolioItem({ title: 'Atomic Portfolio Test', image: 'https://example.invalid/test.jpg' }, 'ci-test');
+    assert.equal((await database.getPortfolio(true)).some(item => item.id === portfolioItem.id), true);
+    assert.equal((await database.getAuditLogs()).some(log => log.action === 'Portfolio Photo Added' && log.recordId === portfolioItem.id), true);
+    const updatedPortfolio = await database.updatePortfolioItem(portfolioItem.id, { description: 'Updated atomically' }, 'ci-test');
+    assert.equal(updatedPortfolio?.description, 'Updated atomically');
+    assert.equal(await database.setHeroImage(portfolioItem.id, 'ci-test'), true);
+    assert.equal(await database.setPhotographerPortrait('https://example.invalid/portrait.jpg', 'Portrait test', 'ci-test'), true);
+    assert.equal(await database.deletePortfolioItem(portfolioItem.id, 'ci-test'), true);
 
     const settingsBefore = await database.getSettings();
     const updatedSettings = await database.updateSettings({ tagline: 'Transaction audit test' }, 'ci-test');
