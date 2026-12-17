@@ -112,7 +112,7 @@ export const ContactView: React.FC<ContactViewProps> = ({ preselectedService }) 
 
       setSubmissionRef(res.reference || `NS-${Math.floor(100000 + Math.random() * 900000)}`);
       setIsSubmitted(true);
-      trackEvent('inquiry_submitted', { shootType: formData.shootType, reference: res.reference });
+      trackEvent('service_inquiry', { shootType: formData.shootType, reference: res.reference });
     } catch {
       setErrorMessage('An error occurred while transmitting your inquiry. Please try again or reach out via WhatsApp.');
     } finally {
