@@ -118,6 +118,14 @@ async function main() {
     httpErrors.sendStorageAwareError(identityConflictResponse, { code: 'CLIENT_IDENTITY_CONFLICT' }, 'fallback');
     assert.equal(identityConflictResponse.statusCode, 409, 'ambiguous client identity must return HTTP 409');
     assert.equal(identityConflictResponse.body.error, 'CLIENT_IDENTITY_CONFLICT');
+    const legacyLinkResponse: any = {
+      statusCode: 0, body: null,
+      status(code: number) { this.statusCode = code; return this; },
+      json(body: unknown) { this.body = body; return this; }
+    };
+    httpErrors.sendStorageAwareError(legacyLinkResponse, { code: 'CLIENT_LINK_REVIEW_REQUIRED' }, 'fallback');
+    assert.equal(legacyLinkResponse.statusCode, 409, 'legacy client-link review must return HTTP 409');
+    assert.equal(legacyLinkResponse.body.error, 'CLIENT_LINK_REVIEW_REQUIRED');
 
     const oversizedBodyResponse: any = {
       statusCode: 0, body: null,
