@@ -243,6 +243,38 @@ async function runPreflight() {
     fs.rmSync(testDataDir, { recursive: true, force: true });
   }
 
+  // Verify production refuses to start without durable Firestore credentials.
+  const strictProbeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nineties-production-guard-'));
+  const strictProbe = spawn('node', ['server-dist/server.cjs'], {
+    env: {
+      PATH: process.env.PATH || '',
+      HOME: process.env.HOME || '',
+      PORT: '4193',
+      NODE_ENV: 'production',
+      DATA_DIR_PATH: strictProbeDir
+    }
+  });
+  const strictProbeResult = await new Promise<number | 'timeout' | 'error>((resolve) => {
+    const timeout = setTimeout(() => {
+      strictProbe.kill('SIGTERM');
+      resolve('timeout');
+    }, 7000);
+    strictProbe.once('exit', (code) => {
+      clearTimeout(timeout);
+      resolve(code === null ? 'error' : code);
+    });
+    strictProbe.once('error', () => {
+      clearTimeout(timeout);
+      resolve('error');
+    });
+  });
+  fs.rmSync(strictProbeDir, { recursive: true, force: true });
+  if (strictProbeResult === 1) {
+    logCheck('Production Storage Fail-Closed Guard', 'PASS', 'Production process exits when durable Firestore credentials/storage are unavailable');
+  } else {
+    logCheck('Production Storage Fail-Closed Guard', 'FAIL', `Expected startup exit code 1 without durable storage; received ${strictProbeResult}`);
+  }
+
   console.log('\n======================================================================');
   console.log('                          PRE-FLIGHT SUMMARY                          ');
   console.log('======================================================================');
