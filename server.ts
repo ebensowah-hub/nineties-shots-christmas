@@ -22,6 +22,56 @@ import {
   checkRateDeviation
 } from './src/server/validation';
 
+type PublicLimitRecord = { count: number; resetAt: number };
+
+function createPublicRateLimiter(maxRequests: number, windowMs: number, message: string) {
+  const requests = new Map<string, PublicLimitRecord>();
+  return (req: Request, res: Response, next: NextFunction): void => {
+    const now = Date.now();
+    const key = req.ip || req.socket.remoteAddress || 'unknown';
+    let record = requests.get(key);
+    if (!record || record.resetAt <= now) {
+      record = { count: 0, resetAt: now + windowMs };
+      requests.set(key, record);
+    }
+    if (record.count >= maxRequests) {
+      res.setHeader('Retry-After', String(Math.max(1, Math.ceil((record.resetAt - now) / 1000))));
+      res.status(429).json({ error: 'RATE_LIMITED', message });
+      return;
+    }
+    record.count += 1;
+    if (requests.size > 10000) {
+      for (const [entryKey, entry] of requests) {
+        if (entry.resetAt <= now) requests.delete(entryKey);
+      }
+      if (requests.size > 10000) {
+        const oldestKey = requests.keys().next().value;
+        if (oldestKey) requests.delete(oldestKey);
+      }
+    }
+    next();
+  };
+}
+
+const inquiryRateLimit = createPublicRateLimiter(
+  5, 15 * 60 * 1000, 'Too many inquiries from this network. Please try again later.'
+);
+const analyticsRateLimit = createPublicRateLimiter(
+  60, 60 * 1000, 'Too many analytics events from this network. Please try again shortly.'
+);
+
+function readBoundedString(value: unknown, field: string, maxLength: number, required = false): string {
+  if (value === undefined || value === null) {
+    if (required) throw new Error(field + ' is required.');
+    return '';
+  }
+  if (typeof value !== 'string') throw new Error(field + ' must be text.');
+  const clean = value.trim();
+  if (required && !clean) throw new Error(field + ' is required.');
+  if (clean.length > maxLength) throw new Error(field + ' is too long.');
+  return clean;
+}
+
 interface AuthenticatedRequest extends Request {
   adminUser?: AdminUser;
 }
@@ -104,8 +154,8 @@ async function startServer() {
   app.use(createCorsMiddleware());
 
   // JSON payload parser
-  app.use(express.json({ limit: '25mb' }));
-  app.use(express.urlencoded({ extended: true, limit: '25mb' }));
+  app.use(express.json({ limit: '1mb' }));
+  app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 
   // Static uploads directory for portfolio images
   const uploadsDir = path.join(process.cwd(), 'uploads');
@@ -267,33 +317,39 @@ async function startServer() {
   });
 
   // Public Inquiry Submission
-  app.post(['/api/inquiries', '/api/public/inquire', '/api/inquire', '/api/contact'], async (req, res) => {
+  app.post(['/api/inquiries', '/api/public/inquire', '/api/inquire', '/api/contact'], inquiryRateLimit, async (req, res) => {
     try {
-      const fullName = req.body.fullName || req.body.clientName || '';
-      const email = req.body.email || '';
-      const phoneOrWhatsapp = req.body.phoneOrWhatsapp || req.body.phone || '';
-      const shootType = req.body.shootType || 'Editorial & Fashion';
-      const preferredDate = req.body.preferredDate || '';
-      const location = req.body.location || '';
-      const budgetRange = req.body.budgetRange || '';
-      const message = req.body.message || '';
+      if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+        res.status(400).json({ error: 'VALIDATION_FAILED', message: 'A valid inquiry object is required.' });
+        return;
+      }
+      const fullName = readBoundedString(req.body.fullName ?? req.body.clientName, 'Full name', 150, true);
+      const email = readBoundedString(req.body.email, 'Email', 150);
+      const phoneOrWhatsapp = readBoundedString(req.body.phoneOrWhatsapp ?? req.body.phone, 'Phone number', 50);
+      const shootType = readBoundedString(req.body.shootType ?? 'Editorial & Fashion', 'Shoot type', 100);
+      const preferredDate = readBoundedString(req.body.preferredDate, 'Preferred date', 50);
+      const location = readBoundedString(req.body.location, 'Location', 150);
+      const budgetRange = readBoundedString(req.body.budgetRange, 'Budget range', 100);
+      const message = readBoundedString(req.body.message, 'Message', 3000);
 
-      if (!fullName.trim() || (!email.trim() && !phoneOrWhatsapp.trim())) {
-        res.status(400).json({
-          error: 'Validation failed: Full Name and at least one contact channel (Phone or Email) are required.'
-        });
+      if (!email && !phoneOrWhatsapp) {
+        res.status(400).json({ error: 'VALIDATION_FAILED', message: 'At least one contact channel (phone or email) is required.' });
+        return;
+      }
+      if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        res.status(400).json({ error: 'VALIDATION_FAILED', message: 'Please provide a valid email address.' });
         return;
       }
 
       const inquiry = await db.createInquiry({
-        fullName: String(fullName).trim().slice(0, 150),
-        email: String(email).trim().slice(0, 150),
-        phoneOrWhatsapp: String(phoneOrWhatsapp).trim().slice(0, 50),
-        shootType: String(shootType).slice(0, 100),
-        preferredDate: String(preferredDate).slice(0, 50),
-        location: String(location).slice(0, 150),
-        budgetRange: String(budgetRange || '').slice(0, 100),
-        message: String(message || '').slice(0, 3000)
+        fullName,
+        email,
+        phoneOrWhatsapp,
+        shootType,
+        preferredDate,
+        location,
+        budgetRange,
+        message
       });
 
       res.status(201).json({
@@ -303,6 +359,10 @@ async function startServer() {
         message: 'Inquiry received securely. We will be in touch shortly.'
       });
     } catch (err: any) {
+      if (err instanceof Error && / is (required|too long|must be text)\./.test(err.message)) {
+        res.status(400).json({ error: 'VALIDATION_FAILED', message: err.message });
+        return;
+      }
       console.error('Error submitting inquiry:', err);
       if (err?.code === 'STORAGE_UNAVAILABLE') {
         res.status(503).json({ error: 'STORAGE_UNAVAILABLE', message: 'Your inquiry could not be saved because durable storage is temporarily unavailable. Please try again shortly.' });
@@ -313,21 +373,31 @@ async function startServer() {
   });
 
   // First-party Privacy Analytics Event
-  app.post('/api/analytics/event', async (req, res) => {
+  app.post('/api/analytics/event', analyticsRateLimit, async (req, res) => {
     try {
-      const { eventType, path: eventPath, target, metadata } = req.body;
-      if (!eventType) {
-        res.status(400).json({ error: 'Missing eventType' });
+      if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+        res.status(400).json({ error: 'VALIDATION_FAILED', message: 'A valid analytics event object is required.' });
         return;
       }
-      await db.recordAnalyticsEvent({
-        eventType,
-        path: eventPath,
-        target,
-        metadata
-      });
+      const eventType = readBoundedString(req.body.eventType, 'Event type', 64, true);
+      const eventPath = readBoundedString(req.body.path, 'Event path', 300);
+      const target = readBoundedString(req.body.target, 'Event target', 150);
+      const metadata = req.body.metadata ?? {};
+      if (typeof metadata !== 'object' || metadata === null || Array.isArray(metadata)) {
+        res.status(400).json({ error: 'VALIDATION_FAILED', message: 'Event metadata must be an object.' });
+        return;
+      }
+      if (Buffer.byteLength(JSON.stringify(metadata), 'utf8') > 4096) {
+        res.status(400).json({ error: 'VALIDATION_FAILED', message: 'Event metadata is too large.' });
+        return;
+      }
+      await db.recordAnalyticsEvent({ eventType, path: eventPath, target, metadata });
       res.json({ success: true });
     } catch (err: any) {
+      if (err instanceof Error && / is (required|too long|must be text)\./.test(err.message)) {
+        res.status(400).json({ error: 'VALIDATION_FAILED', message: err.message });
+        return;
+      }
       sendStorageAwareError(res, err, 'Failed to record event');
     }
   });
