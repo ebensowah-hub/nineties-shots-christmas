@@ -315,8 +315,9 @@ async function main() {
     } as any, 'ci-test');
     const storedNestedService = (await database.getServices(true)).find(item => item.id === nestedService.id) as any;
     assert.deepEqual(storedNestedService.highlights, [{ items: [{ label: 'cleaned' }, null] }], 'arrays nested in Firestore maps must strip undefined object properties and convert undefined array slots to null');
-    const updatedService = await database.updateService(nestedService.id, { tagline: 'Updated transactionally' }, 'ci-test');
+    const updatedService = await database.updateService(nestedService.id, { tagline: 'Updated transactionally', id: 'tampered-service-id' } as any, 'ci-test');
     assert.equal(updatedService?.tagline, 'Updated transactionally');
+    assert.equal(updatedService?.id, nestedService.id, 'service updates must not overwrite immutable record IDs');
     assert.equal(await database.deleteService(nestedService.id, 'ci-test'), true);
 
     // Portfolio and media settings must commit with their audit records.
@@ -333,8 +334,9 @@ async function main() {
     assert.notEqual((await database.getSettings()).heroImage, portfolioItem.image, 'deleting the selected hero must choose a fallback or clear the stale hero URL');
 
     const settingsBefore = await database.getSettings();
-    const updatedSettings = await database.updateSettings({ tagline: 'Transaction audit test' }, 'ci-test');
+    const updatedSettings = await database.updateSettings({ tagline: 'Transaction audit test', unexpectedAdminField: 'tampered' } as any, 'ci-test');
     assert.equal(updatedSettings.tagline, 'Transaction audit test');
+    assert.equal('unexpectedAdminField' in (updatedSettings as any), false, 'settings updates must ignore unapproved fields');
     await database.updateSettings({ tagline: settingsBefore.tagline }, 'ci-test');
 
     await database.addConversionRecord({
