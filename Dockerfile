@@ -2,30 +2,26 @@ FROM node:22-slim AS builder
 
 WORKDIR /app
 
-# Install build dependencies
+# Install build dependencies and compile both the Vite frontend and Express backend.
 COPY package*.json ./
 RUN npm ci
-
-# Copy source and build production bundle
 COPY . .
 RUN npm run build
 
-# Production runtime stage
+# Production runtime image.
 FROM node:22-slim AS runner
 
 WORKDIR /app
-
 ENV NODE_ENV=production
 ENV PORT=8080
 
 COPY package*.json ./
 RUN npm ci --omit=dev
 
+# Vite emits the browser app to dist; esbuild emits the API server separately.
 COPY --from=builder /app/dist ./dist
-COPY --from=builder /app/public ./public
-COPY --from=builder /app/firebase-applet-config.json* ./
-COPY --from=builder /app/firebase-blueprint.json* ./
+COPY --from=builder /app/server-dist ./server-dist
+COPY --from=builder /app/firebase-applet-config.json ./firebase-applet-config.json
 
 EXPOSE 8080
-
-CMD ["node", "dist/server.cjs"]
+CMD ["node", "server-dist/server.cjs"]
