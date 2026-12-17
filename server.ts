@@ -626,7 +626,13 @@ async function startServer() {
 
       const updates = {
         ...req.body,
-        ...finValidation.sanitized
+        quoteAmount: finValidation.sanitized.quoteAmount,
+        depositAmount: finValidation.sanitized.depositAmount,
+        additionalPayment: finValidation.sanitized.additionalPayment,
+        finalPayment: finValidation.sanitized.finalPayment,
+        refundAmount: finValidation.sanitized.refundAmount,
+        originalAmount: finValidation.sanitized.originalAmount,
+        exchangeRate: finValidation.sanitized.exchangeRate
       };
 
       const updated = await db.updateBooking(req.params.id, updates, req.adminUser!.username);
