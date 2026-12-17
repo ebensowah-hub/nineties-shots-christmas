@@ -727,6 +727,45 @@ async function main() {
       process.env.FORCE_PRODUCTION_STORAGE_GUARD_TEST = 'true';
     }
 
+    // Preview/development inquiry mutations must enforce the same field
+    // whitelist and client-count integrity as strict production operations.
+    const previewLifecycleInquiry = await database.createInquiry({
+      fullName: 'Preview Lifecycle Client',
+      email: 'preview-lifecycle@example.invalid',
+      phoneOrWhatsapp: '+233200000088',
+      shootType: 'Portrait',
+      preferredDate: '2026-12-29',
+      location: 'Accra',
+      budgetRange: 'GH₵150',
+      message: 'Preview lifecycle regression'
+    });
+    process.env.FORCE_PRODUCTION_STORAGE_GUARD_TEST = 'false';
+    try {
+      const previewClientBefore = (await database.getClients('preview-lifecycle@example.invalid'))[0];
+      assert.equal(previewClientBefore.inquiriesCount, 1);
+      const safeInquiryUpdate = await database.updateInquiry(previewLifecycleInquiry.id, {
+        status: 'Contacted',
+        notes: 'Reviewed in preview',
+        clientId: 'forged-client-id',
+        convertedBookingId: 'forged-booking-id',
+        email: 'forged@example.invalid'
+      } as any, 'ci-test');
+      assert.equal(safeInquiryUpdate?.status, 'Contacted');
+      assert.equal(safeInquiryUpdate?.notes, 'Reviewed in preview');
+      assert.equal(safeInquiryUpdate?.clientId, previewLifecycleInquiry.clientId,
+        'non-strict inquiry updates must not reassign client identity');
+      assert.equal((await database.getInquiryById(previewLifecycleInquiry.id))?.convertedBookingId, undefined,
+        'non-strict inquiry updates must not forge conversion state');
+      assert.equal((await database.getInquiryById(previewLifecycleInquiry.id))?.email, 'preview-lifecycle@example.invalid',
+        'non-strict inquiry updates must not rewrite submitted contact details');
+      assert.equal(await database.deleteInquiry(previewLifecycleInquiry.id, 'ci-test'), true);
+      const previewClientAfter = (await database.getClients('preview-lifecycle@example.invalid'))[0];
+      assert.equal(previewClientAfter.inquiriesCount, 0,
+        'non-strict inquiry deletion must decrement the associated client inquiry count');
+    } finally {
+      process.env.FORCE_PRODUCTION_STORAGE_GUARD_TEST = 'true';
+    }
+
     console.log('Firestore transaction tests passed: booking create/update/delete, duplicate conversion protection, client ledger reconciliation, expense CRUD, inquiry update/delete atomicity, atomic password/session rotation and revocation, audit atomicity, and invalid refund rollback.');
   } finally {
     await Promise.all(firebaseApp.getApps().map((app: any) => firebaseApp.deleteApp(app)));
