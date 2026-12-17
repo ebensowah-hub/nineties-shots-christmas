@@ -1986,6 +1986,11 @@ export class Database {
           throw error;
         }
 
+        if (!booking.clientId) {
+          const error: any = new Error('This legacy booking has no stable client link. Review and explicitly resolve its client association before deleting it; no records were changed.');
+          error.code = 'CLIENT_LINK_REVIEW_REQUIRED';
+          throw error;
+        }
         let clientRef: any = null;
         let clientSnap: any = null;
         let remainingBookings: Booking[] = [];
