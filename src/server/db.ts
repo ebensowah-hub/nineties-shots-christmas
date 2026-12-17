@@ -1815,6 +1815,30 @@ export class Database {
   }
 
   public async updateClient(id: string, updates: Partial<Client>, adminUsername: string): Promise<Client | null> {
+    if (isStrictStorageMode()) {
+      return this.runProductionTransaction(async (transaction, firestore) => {
+        const ref = firestore.collection('clients').doc(id);
+        const snap = await transaction.get(ref);
+        if (!snap.exists) return null;
+        const client = snap.data() as Client;
+        // Client profile edits must not let a request overwrite system-maintained
+        // booking counts or financial aggregates.
+        const profileUpdates: Partial<Pick<Client, 'name' | 'email' | 'phone' | 'whatsapp' | 'notes'>> = {};
+        for (const key of ['name', 'email', 'phone', 'whatsapp', 'notes'] as const) {
+          if (updates[key] !== undefined) {
+            (profileUpdates as any)[key] = typeof updates[key] === 'string' ? updates[key]!.trim() : updates[key];
+          }
+        }
+        const sanitized = sanitizeForFirestore({ ...profileUpdates, updatedAt: new Date().toISOString() });
+        const audit = this.buildAuditLog(
+          'Client Profile Updated', adminUsername, 'client', id,
+          'Updated client profile ' + client.name
+        );
+        transaction.update(ref, sanitized);
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+        return { ...client, ...sanitized };
+      });
+    }
     const db = this.getDB();
     const ref = db.collection('clients').doc(id);
     const snap = await ref.get();
