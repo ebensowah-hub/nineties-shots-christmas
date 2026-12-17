@@ -85,18 +85,22 @@ function isStrictStorageMode(): boolean {
     (process.env.NODE_ENV === 'test' && process.env.FORCE_PRODUCTION_STORAGE_GUARD_TEST === 'true');
 }
 
-function sanitizeForFirestore<T extends Record<string, any>>(obj: T): T {
-  const result: any = {};
-  for (const [key, value] of Object.entries(obj)) {
-    if (value !== undefined) {
-      if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
-        result[key] = sanitizeForFirestore(value);
-      } else {
-        result[key] = value;
-      }
-    }
+function sanitizeForFirestore<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map(item => item === undefined ? null : sanitizeForFirestore(item)) as T;
   }
-  return result;
+  if (value === null || typeof value !== 'object' || value instanceof Date) {
+    return value;
+  }
+  const prototype = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== null) {
+    return value;
+  }
+  const result: Record<string, unknown> = {};
+  for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+    if (child !== undefined) result[key] = sanitizeForFirestore(child);
+  }
+  return result as T;
 }
 
 function generateReference(prefix: string = 'NS'): string {
@@ -2179,11 +2183,8 @@ export class Database {
     service: Partial<ServiceItem & { isEnabled?: boolean; quoteRangeText?: string }>,
     adminUsername: string
   ): Promise<ServiceItem> {
-    const db = this.getDB();
     const id = `srv_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
-    const snaps = await db.collection('services').get();
-
-    const newService = {
+    const baseService = {
       id,
       title: service.title || 'New Service',
       category: service.category || 'editorial',
@@ -2193,10 +2194,23 @@ export class Database {
       deliverables: service.deliverables || [],
       sampleImage: service.sampleImage || '',
       isEnabled: service.isEnabled ?? true,
-      order: snaps.size,
       quoteRangeText: service.quoteRangeText || 'Custom Scoping'
     };
 
+    if (isStrictStorageMode()) {
+      return this.runProductionTransaction(async (transaction, firestore) => {
+        const services = await transaction.get(firestore.collection('services'));
+        const newService = { ...baseService, order: services.size };
+        const audit = this.buildAuditLog('Service Added', adminUsername, 'service', id, `Added service "${newService.title}"`);
+        transaction.set(firestore.collection('services').doc(id), sanitizeForFirestore(newService));
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+        return newService;
+      });
+    }
+
+    const db = this.getDB();
+    const snaps = await db.collection('services').get();
+    const newService = { ...baseService, order: snaps.size };
     await db.collection('services').doc(id).set(sanitizeForFirestore(newService));
     await this.addAuditLog('Service Added', adminUsername, 'service', id, `Added service "${newService.title}"`);
     return newService;
@@ -2207,25 +2221,49 @@ export class Database {
     updates: Partial<ServiceItem & { isEnabled?: boolean; quoteRangeText?: string }>,
     adminUsername: string
   ): Promise<ServiceItem | null> {
+    if (isStrictStorageMode()) {
+      return this.runProductionTransaction(async (transaction, firestore) => {
+        const ref = firestore.collection('services').doc(id);
+        const snap = await transaction.get(ref);
+        if (!snap.exists) return null;
+        const serviceRecord = snap.data() as ServiceItem;
+        const updated = { ...serviceRecord, ...updates };
+        const audit = this.buildAuditLog('Service Updated', adminUsername, 'service', id, `Updated service "${serviceRecord.title}"`);
+        transaction.update(ref, sanitizeForFirestore(updates));
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+        return updated;
+      });
+    }
+
     const db = this.getDB();
     const ref = db.collection('services').doc(id);
     const snap = await ref.get();
     if (!snap.exists) return null;
-
     const srv = snap.data() as ServiceItem;
     await ref.update(sanitizeForFirestore(updates));
     const updated = { ...srv, ...updates };
-
     await this.addAuditLog('Service Updated', adminUsername, 'service', id, `Updated service "${srv.title}"`);
     return updated;
   }
 
   public async deleteService(id: string, adminUsername: string): Promise<boolean> {
+    if (isStrictStorageMode()) {
+      return this.runProductionTransaction(async (transaction, firestore) => {
+        const ref = firestore.collection('services').doc(id);
+        const snap = await transaction.get(ref);
+        if (!snap.exists) return false;
+        const serviceRecord = snap.data() as ServiceItem;
+        const audit = this.buildAuditLog('Service Deleted', adminUsername, 'service', id, `Deleted service "${serviceRecord.title}"`);
+        transaction.delete(ref);
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+        return true;
+      });
+    }
+
     const db = this.getDB();
     const ref = db.collection('services').doc(id);
     const snap = await ref.get();
     if (!snap.exists) return false;
-
     const srv = snap.data() as ServiceItem;
     await ref.delete();
     await this.addAuditLog('Service Deleted', adminUsername, 'service', id, `Deleted service "${srv.title}"`);
@@ -2245,6 +2283,22 @@ export class Database {
   }
 
   public async updateSettings(updates: Partial<DatabaseSchema['settings']>, adminUsername: string): Promise<DatabaseSchema['settings']> {
+    if (isStrictStorageMode()) {
+      return this.runProductionTransaction(async (transaction, firestore) => {
+        const ref = firestore.collection('settings').doc('global');
+        const snap = await transaction.get(ref);
+        if (!snap.exists) {
+          const error: any = new Error('Settings record does not exist.');
+          error.code = 'RECORD_NOT_FOUND';
+          throw error;
+        }
+        const audit = this.buildAuditLog('Settings Updated', adminUsername, 'settings', 'global', 'Updated contact, socials, or brand settings');
+        transaction.update(ref, sanitizeForFirestore(updates));
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+        return { ...(snap.data() as DatabaseSchema['settings']), ...updates };
+      });
+    }
+
     const db = this.getDB();
     const ref = db.collection('settings').doc('global');
     await ref.update(sanitizeForFirestore(updates));
@@ -2266,6 +2320,7 @@ export class Database {
       await db.collection('analyticsEvents').doc(id).set(sanitizeForFirestore(item));
     } catch (err) {
       console.error('[DB] Failed to record analytics event:', err);
+      if (isStrictStorageMode()) throw err;
     }
   }
 
@@ -2398,22 +2453,22 @@ export class Database {
     record: Omit<CurrencyConversionRecord, 'id'>,
     adminUsername: string
   ): Promise<CurrencyConversionRecord> {
-    const db = this.getDB();
     const id = `conv_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
-    const item: CurrencyConversionRecord = {
-      id,
-      ...record
-    };
+    const item: CurrencyConversionRecord = { id, ...record };
+    const details = `Converted ${record.originalCurrency} ${record.originalAmount} -> GHS ${record.convertedAmount} (Rate: 1 ${record.originalCurrency} = GH₵${record.exchangeRate}, Type: ${record.rateType})`;
 
+    if (isStrictStorageMode()) {
+      return this.runProductionTransaction(async (transaction, firestore) => {
+        const audit = this.buildAuditLog('Currency Converted', adminUsername, 'settings', id, details);
+        transaction.set(firestore.collection('conversionHistory').doc(id), sanitizeForFirestore(item));
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+        return item;
+      });
+    }
+
+    const db = this.getDB();
     await db.collection('conversionHistory').doc(id).set(sanitizeForFirestore(item));
-    await this.addAuditLog(
-      'Currency Converted',
-      adminUsername,
-      'settings',
-      id,
-      `Converted ${record.originalCurrency} ${record.originalAmount} -> GHS ${record.convertedAmount} (Rate: 1 ${record.originalCurrency} = GH₵${record.exchangeRate}, Type: ${record.rateType})`
-    );
-
+    await this.addAuditLog('Currency Converted', adminUsername, 'settings', id, details);
     return item;
   }
 
@@ -2427,6 +2482,42 @@ export class Database {
   }
 
   public async clearConversionHistory(adminUsername: string): Promise<boolean> {
+    if (isStrictStorageMode()) {
+      // Each transaction deletes at most 499 records and writes one audit
+      // entry, staying below Firestore's 500-write transaction limit. Every
+      // committed deletion chunk is independently auditable.
+      let deletedCount = 0;
+      while (true) {
+        const count = await this.runProductionTransaction(async (transaction, firestore) => {
+          const query = firestore.collection('conversionHistory').limit(499);
+          const snaps = await transaction.get(query);
+          const audit = this.buildAuditLog(
+            'Conversion History Clear Batch',
+            adminUsername,
+            'settings',
+            undefined,
+            `Deleted ${snaps.size} conversion-history records in one atomic batch`
+          );
+          for (const doc of snaps.docs) transaction.delete(doc.ref);
+          transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+          return snaps.size;
+        });
+        deletedCount += count;
+        if (count < 499) break;
+      }
+      await this.runProductionTransaction(async (transaction, firestore) => {
+        const audit = this.buildAuditLog(
+          'Conversion History Cleared',
+          adminUsername,
+          'settings',
+          undefined,
+          `Cleared admin currency conversion history; ${deletedCount} records deleted across audited batches`
+        );
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+      });
+      return true;
+    }
+
     const db = this.getDB();
     const snaps = await db.collection('conversionHistory').get();
     if (!snaps.empty) {
