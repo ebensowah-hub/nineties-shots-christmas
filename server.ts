@@ -53,7 +53,7 @@ async function startServer() {
     await db.init();
   } catch (err: any) {
     console.error('[NINETIES SHOTS] [STARTUP FAILURE] Database initialization failed:', err.message);
-    if (process.env.NODE_ENV === 'production') throw err;
+    if (process.env.NODE_ENV === 'production' || (process.env.NODE_ENV === 'test' && process.env.FORCE_PRODUCTION_STORAGE_GUARD_TEST === 'true')) throw err;
   }
 
   // JSON payload parser
