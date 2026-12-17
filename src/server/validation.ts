@@ -141,11 +141,11 @@ function parseNonNegativeNumber(val: any, fieldName: string, errors: string[], d
     errors.push(`${fieldName} cannot be negative (received ${num}).`);
     return defaultValue;
   }
-  if (!isFinite(num)) {
-    errors.push(`${fieldName} must be a finite number.`);
+  if (!isFinite(num) || num > 1_000_000_000_000) {
+    errors.push(`${fieldName} must be a finite number no greater than 1,000,000,000,000.`);
     return defaultValue;
   }
-  return Math.round(num * 100) / 100;
+  return Math.round((num + Number.EPSILON) * 100) / 100;
 }
 
 export function validateFinancialFields(body: any): FinancialValidationResult {
@@ -165,7 +165,7 @@ export function validateFinancialFields(body: any): FinancialValidationResult {
   let exchangeRate: number | undefined = undefined;
   if (body.exchangeRate !== undefined && body.exchangeRate !== null && body.exchangeRate !== '') {
     const rate = Number(body.exchangeRate);
-    if (isNaN(rate) || rate <= 0 || !isFinite(rate)) {
+    if (isNaN(rate) || rate <= 0 || !isFinite(rate) || rate > 1_000_000_000) {
       errors.push('Exchange rate must be a positive non-zero number.');
     } else {
       exchangeRate = Math.round(rate * 10000) / 10000;
