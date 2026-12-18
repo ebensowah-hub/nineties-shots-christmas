@@ -191,6 +191,28 @@ export const AdminBookings: React.FC<AdminBookingsProps> = ({
     }
   };
 
+  const handleRecordFinancialEvent = async () => {
+    if (!selectedBooking) return;
+    try {
+      setActionLoading(true);
+      const payload = { amount: Number(eventAmount), eventDate, paymentMethod: eventMethod, reference: eventReference || undefined, notes: eventNotes || undefined };
+      if (eventKind === 'payment') {
+        await recordBookingPayment(selectedBooking.id, { ...payload, component: eventComponent, idempotencyKey: eventIdempotencyKey });
+      } else {
+        await recordBookingRefund(selectedBooking.id, { ...payload, idempotencyKey: eventIdempotencyKey });
+      }
+      await onUpdateBooking(selectedBooking.id, { bookingStatus: selectedBooking.bookingStatus });
+      setEventIdempotencyKey(crypto.randomUUID());
+      setEventAmount('');
+      setEventReference('');
+      setEventNotes('');
+    } catch (err: any) {
+      window.alert(err.message || 'Unable to record financial event.');
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
   const handleStatusChange = async (newStatus: BookingStatus) => {
     if (!selectedBooking) return;
     try {
@@ -714,18 +736,7 @@ export const AdminBookings: React.FC<AdminBookingsProps> = ({
                   <div className="space-y-1"><label className="text-[10px] text-neutral-400 uppercase">Reference / Receipt</label><input value={eventReference} onChange={e => { setEventReference(e.target.value); setEventIdempotencyKey(crypto.randomUUID()); }} className="w-full bg-neutral-950 border border-neutral-800 p-2 text-white" /></div>
                   <div className="space-y-1"><label className="text-[10px] text-neutral-400 uppercase">Notes</label><input value={eventNotes} onChange={e => { setEventNotes(e.target.value); setEventIdempotencyKey(crypto.randomUUID()); }} className="w-full bg-neutral-950 border border-neutral-800 p-2 text-white" /></div>
                 </div>
-                <button type="button" disabled={actionLoading || !eventAmount || Number(eventAmount) <= 0} onClick={async () => {
-                  try {
-                    setActionLoading(true);
-                    const payload = { amount: Number(eventAmount), eventDate, paymentMethod: eventMethod, reference: eventReference || undefined, notes: eventNotes || undefined };
-                    if (eventKind === 'payment') await recordBookingPayment(selectedBooking.id, { ...payload, component: eventComponent, idempotencyKey: eventIdempotencyKey });
-                    else await recordBookingRefund(selectedBooking.id, { ...payload, idempotencyKey: eventIdempotencyKey });
-                    await onUpdateBooking(selectedBooking.id, { bookingStatus: selectedBooking.bookingStatus });
-                    setEventIdempotencyKey(crypto.randomUUID());
-                    setEventAmount(''); setEventReference(''); setEventNotes('');
-                  } catch (err: any) { window.alert(err.message || 'Unable to record financial event.'); }
-                  finally { setActionLoading(false); }
-                }} className="w-full py-2.5 bg-white text-black font-bold uppercase tracking-wider disabled:opacity-40">Save {eventKind === 'payment' ? 'Payment' : 'Refund'} Event</button>
+                <button type="button" disabled={actionLoading || !eventAmount || Number(eventAmount) <= 0} onClick={handleRecordFinancialEvent} className="w-full py-2.5 bg-white text-black font-bold uppercase tracking-wider disabled:opacity-40">Save {eventKind === 'payment' ? 'Payment' : 'Refund'} Event</button>
               </div>
               <div className="p-4 bg-neutral-900/40 border border-neutral-800 space-y-3">
                 <div className="text-[10px] text-neutral-400 uppercase tracking-widest">Booking Details</div>
