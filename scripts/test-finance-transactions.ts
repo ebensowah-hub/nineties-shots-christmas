@@ -274,13 +274,13 @@ async function main() {
     assert.equal(updated.bookingStatus, 'Completed');
 
     updated = (await database.updateBooking(booking.id, {
-      depositAmount: 25,
-      additionalPayment: 0,
+      depositAmount: 50,
+      additionalPayment: 10,
       finalPayment: 0,
       refundAmount: 0,
       bookingStatus: 'Confirmed'
     }, 'ci-test'))!;
-    assert.equal(updated.paymentStatus, 'Deposit Paid', 'deposit-only payments must retain the deposit-paid state');
+    assert.equal(updated.paymentStatus, 'Partially Paid', 'cumulative payment history must remain intact when booking status changes');
 
     updated = (await database.updateBooking(booking.id, {
       depositAmount: 50,
@@ -295,17 +295,18 @@ async function main() {
     assert.equal(clientsAfterUpdate[0].totalRevenue, 60);
     assert.equal(clientsAfterUpdate[0].completedShootsCount, 1);
 
-    // A later refund must reduce both the booking's net paid amount and the
-    // client ledger exactly once; reversing that refund must restore both.
+    // Refunds are cumulative records: a later refund reduces net collections,
+    // but an existing refund cannot be silently erased by editing the booking.
     updated = (await database.updateBooking(booking.id, { refundAmount: 5 }, 'ci-test'))!;
     assert.equal(updated.totalPaid, 55, 'refund update must reduce net booking collections');
     assert.equal(updated.paymentStatus, 'Partially Paid');
     let clientAfterRefund = await database.getClients('finance-test@example.invalid');
     assert.equal(clientAfterRefund[0].totalRevenue, 55, 'refund update must reduce client lifetime revenue');
-    updated = (await database.updateBooking(booking.id, { refundAmount: 0 }, 'ci-test'))!;
-    assert.equal(updated.totalPaid, 60, 'refund reversal must restore net booking collections');
-    clientAfterRefund = await database.getClients('finance-test@example.invalid');
-    assert.equal(clientAfterRefund[0].totalRevenue, 60, 'refund reversal must restore client lifetime revenue');
+    await assert.rejects(
+      () => database.updateBooking(booking.id, { refundAmount: 0 }, 'ci-test'),
+      (error: any) => error?.code === 'FINANCIAL_RECORD_LOCKED',
+      'refund history must not be erased by reducing the cumulative refund amount'
+    );
 
     await database.createBooking({
       clientName: 'Cancelled Test Client',
@@ -359,12 +360,12 @@ async function main() {
     }, 'ci-test');
 
     const dashboardStats = await database.getDashboardStats();
-    assert.equal(dashboardStats.totalRevenue, 335, 'active quotes and net retained cancelled payments contribute to total revenue');
-    assert.equal(dashboardStats.paidRevenue, 245, 'paid revenue is net of refunds, including cancelled bookings');
+    assert.equal(dashboardStats.totalRevenue, 330, 'active quotes and net retained cancelled payments contribute to total revenue');
+    assert.equal(dashboardStats.paidRevenue, 240, 'paid revenue is net of refunds, including cancelled bookings');
     assert.equal(dashboardStats.outstandingRevenue, 140, 'receivables are summed per booking; cancelled unpaid quotes and overpayments do not distort them');
 
     const financeOverview = await database.getFinanceOverview('all');
-    assert.equal(financeOverview.totalRevenue, 245, 'finance overview must recognize net retained payments across active and cancelled bookings');
+    assert.equal(financeOverview.totalRevenue, 240, 'finance overview must recognize net retained payments across active and cancelled bookings');
     assert.equal(financeOverview.outstandingPayments, 140, 'finance overview must exclude cancelled receivables and isolate per-booking balances');
     assert.equal(financeOverview.paidBookingsCount, 2, 'cancelled bookings must not inflate active paid-booking counts');
     assert.equal(financeOverview.totalBookingsCount, 3, 'cancelled bookings must not inflate active booking counts');
