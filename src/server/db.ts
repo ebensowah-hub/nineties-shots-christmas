@@ -1616,6 +1616,11 @@ export class Database {
 
   // ==================== BOOKINGS ====================
   public async createBooking(data: Partial<Booking>, adminUsername: string): Promise<Booking> {
+    if ([data.depositAmount, data.additionalPayment, data.finalPayment, data.refundAmount].some(value => Number(value || 0) !== 0)) {
+      const error: any = new Error('New bookings cannot contain payments or refunds. Record each financial event separately after creating the booking.');
+      error.code = 'FINANCIAL_RECORD_LOCKED';
+      throw error;
+    }
     const db = this.getDB();
     const bookingRef = generateReference('NS');
     const quote = roundNonNegativeMoney(data.quoteAmount, 'Quote amount');
