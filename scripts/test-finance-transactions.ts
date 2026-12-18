@@ -258,6 +258,29 @@ async function main() {
       (error: any) => error?.code === 'DUPLICATE_CONVERSION'
     );
 
+    await assert.rejects(
+      () => database.deleteInquiry(inquiry.id, 'ci-test'),
+      (error: any) => error?.code === 'FINANCIAL_RECORD_LOCKED',
+      'a converted inquiry must remain linked to its booking history'
+    );
+
+    const secondInquiry = await database.createInquiry({
+      fullName: 'Second Finance Client',
+      email: 'second-finance@example.invalid',
+      phoneOrWhatsapp: '+233200000007',
+      shootType: 'Lifestyle',
+      preferredDate: '2026-12-21',
+      location: 'Accra',
+      budgetRange: 'GH₵200',
+      message: 'Identity uniqueness regression test'
+    });
+    const secondClient = (await database.getClients('second-finance@example.invalid'))[0];
+    await assert.rejects(
+      () => database.updateClient(secondClient.id, { email: inquiry.email }, 'ci-test'),
+      (error: any) => error?.code === 'CLIENT_IDENTITY_CONFLICT',
+      'client profile updates must not claim another client email'
+    );
+
 
 
     let updated = await database.updateBooking(booking.id, {
