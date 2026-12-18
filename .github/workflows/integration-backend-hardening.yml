@@ -30,6 +30,7 @@ jobs:
       - name: Enforce dependency security gate
         run: npm audit --audit-level=moderate
       - run: npm run lint
+      - run: npm run test:cloudinary-isolation
       - run: npm run test:finance
       - uses: actions/setup-java@v4
         with:
