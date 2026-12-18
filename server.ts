@@ -416,24 +416,8 @@ async function startServer() {
       // could trigger remotely to deny the legitimate administrator access.
       const rateLimit = checkLoginRateLimit(clientIp, username);
       if (!rateLimit.allowed) {
-        if (rateLimit.isAccountLockout) {
-          await db.addAuditLog(
-            'Account Locked',
-            username,
-            'auth',
-            'admin-login',
-            `Login throttling triggered for this network.`
-          );
-        } else {
-          await db.addAuditLog(
-            'Failed Login Rate Limit',
-            String(username),
-            'auth',
-            'admin-login',
-            `IP rate limit triggered from IP ${clientIp}`
-          );
-        }
-
+        // Do not write one Firestore audit document per blocked request. The
+        // limiter is process-local and the rejection itself is observable via HTTP 429.
         res.status(429).json({
           error: rateLimit.message || 'Too many login attempts. Please try again later.',
           retryAfterSeconds: rateLimit.retryAfterSeconds
@@ -444,22 +428,14 @@ async function startServer() {
       const auth = await db.authenticateAdmin(String(username), String(password));
       if (!auth.success) {
         // Record failed attempt
-        const { isNowLocked } = recordFailedLogin(clientIp, username);
-        await db.addAuditLog(
-          'Failed Login Attempt',
-          String(username),
-          'auth',
-          'admin-login',
-          `Failed login attempt from IP ${clientIp}`
-        );
-
-        if (isNowLocked) {
+        const { shouldAudit } = recordFailedLogin(clientIp, username);
+        if (shouldAudit) {
           await db.addAuditLog(
-            'Account Locked',
+            'Failed Login Attempt',
             String(username),
             'auth',
             'admin-login',
-            `Account locked: reached failure threshold across network requests.`
+            `First failed attempt for this IP/username window from IP ${clientIp}`
           );
         }
 
