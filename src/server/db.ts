@@ -1172,6 +1172,7 @@ export class Database {
 
   public async revokeAllSessions(userId: string, adminUsername: string = 'admin'): Promise<number> {
     let sessionCount = 0;
+    let nextSessionVersion = 0;
     if (isStrictStorageMode()) {
       if (!this.firestore || !this.firestoreAvailable) {
         const error: any = new Error('Durable Firestore storage is unavailable; sessions were not changed.');
@@ -1180,7 +1181,6 @@ export class Database {
       }
       const snapshot = await this.firestore.collection('sessions').where('userId', '==', userId).get();
       sessionCount = snapshot.size;
-      let nextSessionVersion = 0;
       await this.runProductionTransaction(async (transaction, firestore) => {
         const adminRef = firestore.collection('adminUsers').doc(userId);
         const adminSnap = await transaction.get(adminRef);
@@ -1200,14 +1200,12 @@ export class Database {
       const admin = adminSnap.data() as StoredAdminUser;
       const sessionsSnap = await db.collection('sessions').get();
       sessionCount = sessionsSnap.docs.filter((doc: any) => (doc.data() as Session).userId === userId).length;
-      const nextSessionVersion = Number(admin.sessionVersion || 0) + 1;
+      nextSessionVersion = Number(admin.sessionVersion || 0) + 1;
       await adminRef.update({ sessionVersion: nextSessionVersion });
       await this.addAuditLog('Revoke All Sessions', adminUsername, 'auth', userId,
         `Invalidated ${sessionCount} sessions by advancing the administrator session version`);
     }
-    const latestAdmin = isStrictStorageMode() ? null : undefined;
-    void latestAdmin;
-    await this.cleanupAdminSessions(userId, undefined);
+    await this.cleanupAdminSessions(userId, nextSessionVersion);
     return sessionCount;
   }
 
