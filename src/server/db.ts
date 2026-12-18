@@ -79,6 +79,7 @@ export interface DatabaseSchema {
   analyticsEvents: AnalyticsEvent[];
   auditLogs: AuditLog[];
   conversionHistory: CurrencyConversionRecord[];
+  financialEvents: FinancialEvent[];
 }
 
 function isStrictStorageMode(): boolean {
@@ -319,7 +320,8 @@ export class Database {
     settings: getDefaultSettings(),
     analyticsEvents: [],
     auditLogs: [],
-    conversionHistory: []
+    conversionHistory: [],
+    financialEvents: []
   };
 
   constructor() {
@@ -1944,8 +1946,9 @@ export class Database {
     const bookingSnap = await bookingRef.get();
     if (!bookingSnap.exists) { const error: any = new Error('Booking not found.'); error.code = 'RECORD_NOT_FOUND'; throw error; }
     const booking = bookingSnap.data() as Booking;
-    const priorEvents = await db.collection('financialEvents').where('bookingId', '==', bookingId).limit(1).get();
-    const legacyOpeningEvents = priorEvents.empty ? this.buildLegacyOpeningEvents(booking, now) : [];
+    const priorEvents = await db.collection('financialEvents').get();
+    const hasPriorEvents = priorEvents.docs.some((doc: any) => (doc.data() as FinancialEvent).bookingId === bookingId);
+    const legacyOpeningEvents = hasPriorEvents ? [] : this.buildLegacyOpeningEvents(booking, now);
     const componentField = input.component === 'deposit' ? 'depositAmount' : input.component === 'additional_payment' ? 'additionalPayment' : 'finalPayment';
     const collected = roundNonNegativeMoney(Number(booking.depositAmount || 0) + Number(booking.additionalPayment || 0) + Number(booking.finalPayment || 0) + amount, 'Collected total');
     const refunded = Number(booking.refundAmount || 0);
