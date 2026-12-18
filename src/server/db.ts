@@ -2078,6 +2078,7 @@ export class Database {
         const bookingSnap = await transaction.get(bookingRef);
         if (!bookingSnap.exists) { const error: any = new Error('Booking not found.'); error.code = 'RECORD_NOT_FOUND'; throw error; }
         const booking = bookingSnap.data() as Booking;
+        if (Number(booking.refundAmount || 0) > 0) { const error: any = new Error('Payment reversals are disabled for bookings with refunds because the original refund has not been allocated to a specific payment event.'); error.code = 'INVALID_FINANCIAL_VALUE'; throw error; }
         if (amount > Number(booking.totalPaid || 0) + 0.000001) { const error: any = new Error('Reversal cannot exceed the booking net amount currently received.'); error.code = 'INVALID_FINANCIAL_VALUE'; throw error; }
         const componentField = original.component === 'deposit' ? 'depositAmount' : original.component === 'additional_payment' ? 'additionalPayment' : 'finalPayment';
         const componentValue = Number(booking[componentField] || 0);
@@ -2131,6 +2132,7 @@ export class Database {
     const bookingSnap = await bookingRef.get();
     if (!bookingSnap.exists) { const error: any = new Error('Booking not found.'); error.code = 'RECORD_NOT_FOUND'; throw error; }
     const booking = bookingSnap.data() as Booking;
+    if (Number(booking.refundAmount || 0) > 0) { const error: any = new Error('Payment reversals are disabled for bookings with refunds because the original refund has not been allocated to a specific payment event.'); error.code = 'INVALID_FINANCIAL_VALUE'; throw error; }
     if (amount > Number(booking.totalPaid || 0) + 0.000001) { const error: any = new Error('Reversal cannot exceed the booking net amount currently received.'); error.code = 'INVALID_FINANCIAL_VALUE'; throw error; }
     const componentField = original.component === 'deposit' ? 'depositAmount' : original.component === 'additional_payment' ? 'additionalPayment' : 'finalPayment';
     const componentValue = Number(booking[componentField] || 0);
@@ -2150,7 +2152,8 @@ export class Database {
     if (booking.clientId) {
       const clientRef = db.collection('clients').doc(booking.clientId);
       const clientSnap = await clientRef.get();
-      if (clientSnap.exists) await clientRef.update({ totalRevenue: Math.max(0, Math.round((Number(clientSnap.data()?.totalRevenue || 0) - amount + Number.EPSILON) * 100) / 100), updatedAt: now });
+      if (!clientSnap.exists) { const error: any = new Error('Associated client record is missing; reversal was not recorded.'); error.code = 'RECORD_NOT_FOUND'; throw error; }
+      await clientRef.update({ totalRevenue: Math.max(0, Math.round((Number(clientSnap.data()?.totalRevenue || 0) - amount + Number.EPSILON) * 100) / 100), updatedAt: now });
     }
     await this.addAuditLog('Payment Reversed', adminUsername, 'finance', id, 'Reversed GH₵' + amount.toFixed(2) + ' from payment event ' + input.relatedEventId + ': ' + input.reason.trim());
     return event;
@@ -3808,7 +3811,7 @@ export class Database {
     // Real payment/refund events are the source of truth. Their event date,
     // method, reference and actor are never inferred from booking metadata.
     for (const event of events) {
-      if (!['payment', 'refund', 'opening_balance'].includes(event.eventType)) continue;
+      if (!['payment', 'refund', 'payment_reversal', 'opening_balance'].includes(event.eventType)) continue;
       const booking = event.bookingId ? bookings.find(item => item.id === event.bookingId) : undefined;
       const isRefund = event.eventType === 'refund';
       const isReversal = event.eventType === 'payment_reversal';
