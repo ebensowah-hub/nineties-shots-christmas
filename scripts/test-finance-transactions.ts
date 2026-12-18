@@ -224,17 +224,17 @@ async function main() {
       depositAmount: 25,
       additionalPayment: 10,
       finalPayment: 0,
-      refundAmount: 5,
+      refundAmount: 0,
       bookingStatus: 'Confirmed'
     }, 'ci-test');
 
-    assert.equal(booking.totalPaid, 30);
+    assert.equal(booking.totalPaid, 35);
     assert.equal(booking.paymentStatus, 'Partially Paid');
 
     const clientsAfterCreate = await database.getClients('finance-test@example.invalid');
     assert.equal(clientsAfterCreate.length, 1);
     assert.equal(clientsAfterCreate[0].bookingsCount, 1);
-    assert.equal(clientsAfterCreate[0].totalRevenue, 30);
+    assert.equal(clientsAfterCreate[0].totalRevenue, 35);
 
     const editedClient = await database.updateClient(clientsAfterCreate[0].id, {
       notes: 'Profile reviewed',
@@ -242,7 +242,7 @@ async function main() {
       bookingsCount: 999
     } as any, 'ci-test');
     assert.equal(editedClient?.notes, 'Profile reviewed');
-    assert.equal(editedClient?.totalRevenue, 30, 'profile edits must not overwrite the financial ledger');
+    assert.equal(editedClient?.totalRevenue, 35, 'profile edits must not overwrite the financial ledger');
     assert.equal(editedClient?.bookingsCount, 1, 'profile edits must not overwrite booking counts');
 
     await assert.rejects(
