@@ -52,6 +52,10 @@ function sendOperationError(res: Response, err: any, fallbackMessage: string): v
     res.status(400).json({ error: 'VALIDATION_FAILED', message: err.message || 'Financial values are invalid.' });
     return;
   }
+  if (code === 'CLIENT_IDENTITY_CONFLICT') {
+    res.status(409).json({ error: 'CLIENT_IDENTITY_CONFLICT', message: err.message || 'This email address or phone number already belongs to another client.' });
+    return;
+  }
   if (code === 'DUPLICATE_CONVERSION') {
     res.status(409).json({ error: 'INQUIRY_ALREADY_CONVERTED', message: err.message || 'This inquiry has already been converted.' });
     return;
