@@ -2011,8 +2011,9 @@ export class Database {
     const snap = await bookingRef.get();
     if (!snap.exists) { const error: any = new Error('Booking not found.'); error.code = 'RECORD_NOT_FOUND'; throw error; }
     const booking = snap.data() as Booking;
-    const priorEvents = await db.collection('financialEvents').where('bookingId', '==', bookingId).limit(1).get();
-    const legacyOpeningEvents = priorEvents.empty ? this.buildLegacyOpeningEvents(booking, now) : [];
+    const priorEvents = await db.collection('financialEvents').get();
+    const hasPriorEvents = priorEvents.docs.some((doc: any) => (doc.data() as FinancialEvent).bookingId === bookingId);
+    const legacyOpeningEvents = hasPriorEvents ? [] : this.buildLegacyOpeningEvents(booking, now);
     const gross = Number(booking.depositAmount || 0) + Number(booking.additionalPayment || 0) + Number(booking.finalPayment || 0);
     const alreadyRefunded = Number(booking.refundAmount || 0);
     if (amount > gross - alreadyRefunded + 0.000001) { const error: any = new Error('Refund cannot exceed the remaining amount collected.'); error.code = 'INVALID_FINANCIAL_VALUE'; throw error; }
