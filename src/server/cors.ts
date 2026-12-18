@@ -1,0 +1,46 @@
+import type { NextFunction, Request, Response } from 'express';
+
+export function createCorsMiddleware(
+  configuredOrigins: string = process.env.CORS_ORIGINS || '',
+  isProduction: boolean = process.env.NODE_ENV === 'production'
+) {
+  const allowedOrigins = new Set(
+    configuredOrigins.split(',').map(origin => origin.trim()).filter(Boolean)
+  );
+
+  if (!isProduction) {
+    allowedOrigins.add('http://localhost:5173');
+    allowedOrigins.add('http://localhost:4173');
+  }
+
+  return (req: Request, res: Response, next: NextFunction): void => {
+    const origin = req.headers.origin;
+
+    if (!origin) {
+      if (req.method === 'OPTIONS') {
+        res.status(204).end();
+        return;
+      }
+      next();
+      return;
+    }
+
+    res.setHeader('Vary', 'Origin');
+    if (!allowedOrigins.has(origin)) {
+      res.status(403).json({ error: 'ORIGIN_NOT_ALLOWED' });
+      return;
+    }
+
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Admin-Token');
+    res.setHeader('Access-Control-Max-Age', '600');
+
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+
+    next();
+  };
+}

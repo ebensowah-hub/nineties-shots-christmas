@@ -2,21 +2,38 @@
  * Server-side validation, rate-limiting, and financial integrity helpers
  */
 
-// ==================== LOGIN RATE LIMITER & ACCOUNT LOCKOUT ====================
+// ==================== LOGIN RATE LIMITER ====================
+// Limits are process-local. Keep the map bounded and avoid username-wide lockouts:
+// otherwise an unauthenticated attacker could deliberately lock out the real admin.
 interface LoginAttemptRecord {
   attempts: number[];
+  lastSeenAt: number;
 }
 
 const ipUserAttempts = new Map<string, LoginAttemptRecord>();
-const accountAttempts = new Map<string, LoginAttemptRecord>();
+const MAX_TRACKED_LOGIN_KEYS = 10_000;
 
 // IP + Username: 5 attempts per 15 minutes
 const MAX_IP_USER_ATTEMPTS = 5;
-const IP_USER_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
+const IP_USER_WINDOW_MS = 15 * 60 * 1000;
 
-// Account / Username Level: 15 attempts per 60 minutes across any IP
-const MAX_ACCOUNT_ATTEMPTS = 15;
-const ACCOUNT_WINDOW_MS = 60 * 60 * 1000; // 60 minutes
+function pruneLoginAttempts(now: number): void {
+  for (const [key, record] of ipUserAttempts) {
+    record.attempts = record.attempts.filter(timestamp => now - timestamp < IP_USER_WINDOW_MS);
+    if (record.attempts.length === 0) ipUserAttempts.delete(key);
+  }
+  while (ipUserAttempts.size >= MAX_TRACKED_LOGIN_KEYS) {
+    const oldestKey = ipUserAttempts.keys().next().value;
+    if (oldestKey === undefined) break;
+    ipUserAttempts.delete(oldestKey);
+  }
+}
+
+function loginKey(ip: string, username: string): string {
+  const cleanIp = (ip || 'unknown').slice(0, 128);
+  const cleanUser = (username || '').trim().toLowerCase().slice(0, 128);
+  return JSON.stringify([cleanIp, cleanUser]);
+}
 
 export function checkLoginRateLimit(ip: string, username: string): {
   allowed: boolean;
@@ -25,90 +42,43 @@ export function checkLoginRateLimit(ip: string, username: string): {
   attemptsLeft?: number;
   message?: string;
 } {
-  const cleanIp = ip || 'unknown';
-  const cleanUser = (username || '').trim().toLowerCase();
   const now = Date.now();
+  const record = ipUserAttempts.get(loginKey(ip, username));
+  if (!record) return { allowed: true, attemptsLeft: MAX_IP_USER_ATTEMPTS };
 
-  // Check 1: Account-level lockout (protects against IP-rotating attacks)
-  if (cleanUser) {
-    const accRecord = accountAttempts.get(cleanUser);
-    if (accRecord) {
-      const activeAccAttempts = accRecord.attempts.filter(t => now - t < ACCOUNT_WINDOW_MS);
-      accRecord.attempts = activeAccAttempts;
-
-      if (activeAccAttempts.length >= MAX_ACCOUNT_ATTEMPTS) {
-        const oldest = activeAccAttempts[0];
-        const retryAfterSeconds = Math.max(1, Math.ceil((ACCOUNT_WINDOW_MS - (now - oldest)) / 1000));
-        return {
-          allowed: false,
-          isAccountLockout: true,
-          retryAfterSeconds,
-          message: 'Account locked due to excessive failed attempts across all networks. Please try again in 1 hour.'
-        };
-      }
-    }
-  }
-
-  // Check 2: IP + Username level rate limit
-  const ipKey = `${cleanIp}:${cleanUser}`;
-  const ipRecord = ipUserAttempts.get(ipKey);
-
-  if (!ipRecord) {
+  record.attempts = record.attempts.filter(timestamp => now - timestamp < IP_USER_WINDOW_MS);
+  record.lastSeenAt = now;
+  if (record.attempts.length === 0) {
+    ipUserAttempts.delete(loginKey(ip, username));
     return { allowed: true, attemptsLeft: MAX_IP_USER_ATTEMPTS };
   }
 
-  const activeIpAttempts = ipRecord.attempts.filter(t => now - t < IP_USER_WINDOW_MS);
-  ipRecord.attempts = activeIpAttempts;
-
-  if (activeIpAttempts.length >= MAX_IP_USER_ATTEMPTS) {
-    const oldest = activeIpAttempts[0];
-    const retryAfterSeconds = Math.max(1, Math.ceil((IP_USER_WINDOW_MS - (now - oldest)) / 1000));
+  if (record.attempts.length >= MAX_IP_USER_ATTEMPTS) {
+    const oldest = record.attempts[0];
     return {
       allowed: false,
       isAccountLockout: false,
-      retryAfterSeconds,
+      retryAfterSeconds: Math.max(1, Math.ceil((IP_USER_WINDOW_MS - (now - oldest)) / 1000)),
       message: 'Too many login attempts from this network. Please try again after 15 minutes.'
     };
   }
-
-  return { allowed: true, attemptsLeft: MAX_IP_USER_ATTEMPTS - activeIpAttempts.length };
+  return { allowed: true, attemptsLeft: MAX_IP_USER_ATTEMPTS - record.attempts.length };
 }
 
 export function recordFailedLogin(ip: string, username: string): { isNowLocked: boolean } {
-  const cleanIp = ip || 'unknown';
-  const cleanUser = (username || '').trim().toLowerCase();
-  const ipKey = `${cleanIp}:${cleanUser}`;
   const now = Date.now();
-
-  // Record IP+User attempt
-  const ipRecord = ipUserAttempts.get(ipKey) || { attempts: [] };
-  ipRecord.attempts = ipRecord.attempts.filter(t => now - t < IP_USER_WINDOW_MS);
-  ipRecord.attempts.push(now);
-  ipUserAttempts.set(ipKey, ipRecord);
-
-  // Record Account-level attempt
-  let isNowLocked = false;
-  if (cleanUser) {
-    const accRecord = accountAttempts.get(cleanUser) || { attempts: [] };
-    accRecord.attempts = accRecord.attempts.filter(t => now - t < ACCOUNT_WINDOW_MS);
-    accRecord.attempts.push(now);
-    accountAttempts.set(cleanUser, accRecord);
-    if (accRecord.attempts.length >= MAX_ACCOUNT_ATTEMPTS) {
-      isNowLocked = true;
-    }
-  }
-
-  return { isNowLocked };
+  const key = loginKey(ip, username);
+  pruneLoginAttempts(now);
+  const record = ipUserAttempts.get(key) || { attempts: [], lastSeenAt: now };
+  record.attempts = record.attempts.filter(timestamp => now - timestamp < IP_USER_WINDOW_MS);
+  record.attempts.push(now);
+  record.lastSeenAt = now;
+  ipUserAttempts.set(key, record);
+  return { isNowLocked: false };
 }
 
 export function clearLoginAttempts(ip: string, username: string): void {
-  const cleanIp = ip || 'unknown';
-  const cleanUser = (username || '').trim().toLowerCase();
-  const ipKey = `${cleanIp}:${cleanUser}`;
-  ipUserAttempts.delete(ipKey);
-  if (cleanUser) {
-    accountAttempts.delete(cleanUser);
-  }
+  ipUserAttempts.delete(loginKey(ip, username));
 }
 
 // ==================== FINANCIAL VALIDATION ====================
@@ -141,11 +111,11 @@ function parseNonNegativeNumber(val: any, fieldName: string, errors: string[], d
     errors.push(`${fieldName} cannot be negative (received ${num}).`);
     return defaultValue;
   }
-  if (!isFinite(num)) {
-    errors.push(`${fieldName} must be a finite number.`);
+  if (!isFinite(num) || num > 1_000_000_000_000) {
+    errors.push(`${fieldName} must be a finite number no greater than 1,000,000,000,000.`);
     return defaultValue;
   }
-  return Math.round(num * 100) / 100;
+  return Math.round((num + Number.EPSILON) * 100) / 100;
 }
 
 export function validateFinancialFields(body: any): FinancialValidationResult {
@@ -165,7 +135,7 @@ export function validateFinancialFields(body: any): FinancialValidationResult {
   let exchangeRate: number | undefined = undefined;
   if (body.exchangeRate !== undefined && body.exchangeRate !== null && body.exchangeRate !== '') {
     const rate = Number(body.exchangeRate);
-    if (isNaN(rate) || rate <= 0 || !isFinite(rate)) {
+    if (isNaN(rate) || rate <= 0 || !isFinite(rate) || rate > 1_000_000_000) {
       errors.push('Exchange rate must be a positive non-zero number.');
     } else {
       exchangeRate = Math.round(rate * 10000) / 10000;

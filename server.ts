@@ -4,7 +4,17 @@ import fs from 'fs';
 import multer from 'multer';
 import { createServer as createViteServer } from 'vite';
 import { db } from './src/server/db';
-import { AdminUser } from './src/types';
+import { sendStorageAwareError } from './src/server/httpErrors';
+import { createCorsMiddleware } from './src/server/cors';
+import { AdminUser, AnalyticsEvent } from './src/types';
+import { createPublicRateLimiter, readBoundedString } from './src/server/publicProtection';
+
+const inquiryRateLimit = createPublicRateLimiter(
+  5, 15 * 60 * 1000, 'Too many inquiries from this network. Please try again later.'
+);
+const analyticsRateLimit = createPublicRateLimiter(
+  60, 60 * 1000, 'Too many analytics events from this network. Please try again shortly.'
+);
 import { uploadPortfolioImage, MAX_FILE_SIZE_BYTES, checkStorageStatus } from './src/server/storageService';
 import {
   getLiveRateToGHS,
@@ -24,8 +34,58 @@ interface AuthenticatedRequest extends Request {
   adminUser?: AdminUser;
 }
 
+function asyncRoute<T extends Request = Request>(
+  handler: (req: T, res: Response, next: NextFunction) => Promise<unknown>
+) {
+  return (req: Request, res: Response, next: NextFunction): void => {
+    Promise.resolve(handler(req as T, res, next)).catch(next);
+  };
+}
+
+function sendOperationError(res: Response, err: any, fallbackMessage: string): void {
+  const code = err?.code;
+  if (code === 'STORAGE_UNAVAILABLE') {
+    res.status(503).json({ error: 'STORAGE_UNAVAILABLE', message: 'Durable storage is temporarily unavailable. No financial changes were accepted.' });
+    return;
+  }
+  if (code === 'INVALID_FINANCIAL_VALUE') {
+    res.status(400).json({ error: 'VALIDATION_FAILED', message: err.message || 'Financial values are invalid.' });
+    return;
+  }
+  if (code === 'CLIENT_IDENTITY_CONFLICT') {
+    res.status(409).json({ error: 'CLIENT_IDENTITY_CONFLICT', message: err.message || 'This email address or phone number already belongs to another client.' });
+    return;
+  }
+  if (code === 'DUPLICATE_CONVERSION') {
+    res.status(409).json({ error: 'INQUIRY_ALREADY_CONVERTED', message: err.message || 'This inquiry has already been converted.' });
+    return;
+  }
+  if (code === 'CLIENT_LINK_REVIEW_REQUIRED') {
+    res.status(409).json({ error: 'CLIENT_LINK_REVIEW_REQUIRED', message: err.message || 'This legacy booking needs an explicit client-link review before deletion.' });
+    return;
+  }
+  if (code === 'FINANCIAL_RECORD_LOCKED') {
+    res.status(409).json({ error: 'FINANCIAL_RECORD_LOCKED', message: err.message || 'This booking has financial history and cannot be deleted.' });
+    return;
+  }
+  if (code === 'RECORD_NOT_FOUND') {
+    res.status(409).json({ error: 'RELATED_RECORD_MISSING', message: err.message || 'A related record is missing; no changes were accepted.' });
+    return;
+  }
+  res.status(500).json({ error: fallbackMessage });
+}
+
 async function startServer() {
   const app = express();
+  const configuredProxyHops = process.env.TRUST_PROXY_HOPS;
+  const proxyHops = configuredProxyHops === undefined
+    ? (process.env.NODE_ENV === 'production' ? 1 : false)
+    : Number(configuredProxyHops);
+  if (proxyHops === false || (typeof proxyHops === 'number' && Number.isInteger(proxyHops) && proxyHops >= 0)) {
+    app.set('trust proxy', proxyHops);
+  } else {
+    throw new Error('TRUST_PROXY_HOPS must be a non-negative integer.');
+  }
   const rawPort = process.env.PORT;
   const nginxPort = process.env.NGINX_PORT ? parseInt(process.env.NGINX_PORT, 10) : null;
   const isBehindNginxProxy = Boolean(nginxPort && (process.env.CONTROL_PLANE_PORT || process.env.DEFAULT_APP_PORT));
@@ -52,12 +112,16 @@ async function startServer() {
   try {
     await db.init();
   } catch (err: any) {
-    console.warn('[NINETIES SHOTS] [STARTUP WARNING] Database initialization warning:', err.message);
+    console.error('[NINETIES SHOTS] [STARTUP FAILURE] Database initialization failed:', err.message);
+    if (process.env.NODE_ENV === 'production' || (process.env.NODE_ENV === 'test' && process.env.FORCE_PRODUCTION_STORAGE_GUARD_TEST === 'true')) throw err;
   }
 
+  // Enforce an explicit allowlist for cross-origin frontend/API requests.
+  app.use(createCorsMiddleware());
+
   // JSON payload parser
-  app.use(express.json({ limit: '25mb' }));
-  app.use(express.urlencoded({ extended: true, limit: '25mb' }));
+  app.use(express.json({ limit: '1mb' }));
+  app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 
   // Static uploads directory for portfolio images
   const uploadsDir = path.join(process.cwd(), 'uploads');
@@ -102,7 +166,17 @@ async function startServer() {
       return;
     }
 
-    const adminUser = await db.validateSession(token);
+    let adminUser: AdminUser | null;
+    try {
+      adminUser = await db.validateSession(token);
+    } catch (err: any) {
+      if (err?.code === 'STORAGE_UNAVAILABLE') {
+        res.status(503).json({ error: 'STORAGE_UNAVAILABLE', message: 'Administrator authentication is temporarily unavailable because durable storage cannot be reached.' });
+        return;
+      }
+      next(err);
+      return;
+    }
     if (!adminUser) {
       res.status(401).json({ error: 'Unauthorized: Session invalid or expired. Please log in again.' });
       return;
@@ -176,7 +250,7 @@ async function startServer() {
         socials: settings.socials
       });
     } catch (err: any) {
-      res.status(500).json({ error: 'Failed to retrieve public configuration' });
+      res.status((err as any)?.code === 'STORAGE_UNAVAILABLE' ? 503 : 500).json({ error: 'Failed to retrieve public configuration' });
     }
   });
 
@@ -186,6 +260,10 @@ async function startServer() {
       const items = await db.getPortfolio(false);
       res.json(items);
     } catch (err: any) {
+      if (err?.code === 'STORAGE_UNAVAILABLE') {
+        res.status(503).json({ error: 'STORAGE_UNAVAILABLE', message: 'Portfolio data is temporarily unavailable. Please try again shortly.' });
+        return;
+      }
       res.status(500).json({ error: 'Failed to load portfolio' });
     }
   });
@@ -196,38 +274,48 @@ async function startServer() {
       const services = await db.getServices(false);
       res.json(services);
     } catch (err: any) {
+      if (err?.code === 'STORAGE_UNAVAILABLE') {
+        res.status(503).json({ error: 'STORAGE_UNAVAILABLE', message: 'Service information is temporarily unavailable. Please try again shortly.' });
+        return;
+      }
       res.status(500).json({ error: 'Failed to load services' });
     }
   });
 
   // Public Inquiry Submission
-  app.post(['/api/inquiries', '/api/public/inquire', '/api/inquire', '/api/contact'], async (req, res) => {
+  app.post(['/api/inquiries', '/api/public/inquire', '/api/inquire', '/api/contact'], inquiryRateLimit, async (req, res) => {
     try {
-      const fullName = req.body.fullName || req.body.clientName || '';
-      const email = req.body.email || '';
-      const phoneOrWhatsapp = req.body.phoneOrWhatsapp || req.body.phone || '';
-      const shootType = req.body.shootType || 'Editorial & Fashion';
-      const preferredDate = req.body.preferredDate || '';
-      const location = req.body.location || '';
-      const budgetRange = req.body.budgetRange || '';
-      const message = req.body.message || '';
+      if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+        res.status(400).json({ error: 'VALIDATION_FAILED', message: 'A valid inquiry object is required.' });
+        return;
+      }
+      const fullName = readBoundedString(req.body.fullName ?? req.body.clientName, 'Full name', 150, true);
+      const email = readBoundedString(req.body.email, 'Email', 150);
+      const phoneOrWhatsapp = readBoundedString(req.body.phoneOrWhatsapp ?? req.body.phone, 'Phone number', 50);
+      const shootType = readBoundedString(req.body.shootType ?? 'Editorial & Fashion', 'Shoot type', 100);
+      const preferredDate = readBoundedString(req.body.preferredDate, 'Preferred date', 50);
+      const location = readBoundedString(req.body.location, 'Location', 150);
+      const budgetRange = readBoundedString(req.body.budgetRange, 'Budget range', 100);
+      const message = readBoundedString(req.body.message, 'Message', 3000);
 
-      if (!fullName.trim() || (!email.trim() && !phoneOrWhatsapp.trim())) {
-        res.status(400).json({
-          error: 'Validation failed: Full Name and at least one contact channel (Phone or Email) are required.'
-        });
+      if (!email && !phoneOrWhatsapp) {
+        res.status(400).json({ error: 'VALIDATION_FAILED', message: 'At least one contact channel (phone or email) is required.' });
+        return;
+      }
+      if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        res.status(400).json({ error: 'VALIDATION_FAILED', message: 'Please provide a valid email address.' });
         return;
       }
 
       const inquiry = await db.createInquiry({
-        fullName: String(fullName).trim().slice(0, 150),
-        email: String(email).trim().slice(0, 150),
-        phoneOrWhatsapp: String(phoneOrWhatsapp).trim().slice(0, 50),
-        shootType: String(shootType).slice(0, 100),
-        preferredDate: String(preferredDate).slice(0, 50),
-        location: String(location).slice(0, 150),
-        budgetRange: String(budgetRange || '').slice(0, 100),
-        message: String(message || '').slice(0, 3000)
+        fullName,
+        email,
+        phoneOrWhatsapp,
+        shootType,
+        preferredDate,
+        location,
+        budgetRange,
+        message
       });
 
       res.status(201).json({
@@ -237,28 +325,71 @@ async function startServer() {
         message: 'Inquiry received securely. We will be in touch shortly.'
       });
     } catch (err: any) {
+      if (err instanceof Error && / is (required|too long|must be text)\./.test(err.message)) {
+        res.status(400).json({ error: 'VALIDATION_FAILED', message: err.message });
+        return;
+      }
       console.error('Error submitting inquiry:', err);
+      if (err?.code === 'STORAGE_UNAVAILABLE') {
+        res.status(503).json({ error: 'STORAGE_UNAVAILABLE', message: 'Your inquiry could not be saved because durable storage is temporarily unavailable. Please try again shortly.' });
+        return;
+      }
       res.status(500).json({ error: 'Internal server error while processing inquiry.' });
     }
   });
 
   // First-party Privacy Analytics Event
-  app.post('/api/analytics/event', async (req, res) => {
+  app.post('/api/analytics/event', analyticsRateLimit, async (req, res) => {
     try {
-      const { eventType, path: eventPath, target, metadata } = req.body;
-      if (!eventType) {
-        res.status(400).json({ error: 'Missing eventType' });
+      if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+        res.status(400).json({ error: 'VALIDATION_FAILED', message: 'A valid analytics event object is required.' });
         return;
       }
-      await db.recordAnalyticsEvent({
-        eventType,
-        path: eventPath,
-        target,
-        metadata
-      });
+      const eventType = readBoundedString(req.body.eventType, 'Event type', 64, true);
+      const allowedEventTypes: AnalyticsEvent['eventType'][] = [
+        'page_view', 'portfolio_view', 'portfolio_open', 'category_select', 'booking_start',
+        'booking_submit', 'whatsapp_click', 'phone_click', 'instagram_click', 'tiktok_click', 'service_inquiry'
+      ];
+      if (!allowedEventTypes.includes(eventType as AnalyticsEvent['eventType'])) {
+        res.status(400).json({ error: 'VALIDATION_FAILED', message: 'Unsupported analytics event type.' });
+        return;
+      }
+      const eventPath = readBoundedString(req.body.path, 'Event path', 300);
+      const target = readBoundedString(req.body.target, 'Event target', 150);
+      const rawMetadata = req.body.metadata ?? {};
+      if (typeof rawMetadata !== 'object' || rawMetadata === null || Array.isArray(rawMetadata)) {
+        res.status(400).json({ error: 'VALIDATION_FAILED', message: 'Event metadata must be an object.' });
+        return;
+      }
+      const metadata: Record<string, string | number> = {};
+      const entries = Object.entries(rawMetadata as Record<string, unknown>);
+      if (entries.length > 30) {
+        res.status(400).json({ error: 'VALIDATION_FAILED', message: 'Event metadata contains too many fields.' });
+        return;
+      }
+      for (const [key, value] of entries) {
+        if (!key || key.length > 64 || !(typeof value === 'string' || (typeof value === 'number' && Number.isFinite(value)))) {
+          res.status(400).json({ error: 'VALIDATION_FAILED', message: 'Event metadata contains an unsupported field.' });
+          return;
+        }
+        if (typeof value === 'string' && value.length > 500) {
+          res.status(400).json({ error: 'VALIDATION_FAILED', message: 'Event metadata field is too long.' });
+          return;
+        }
+        metadata[key] = value;
+      }
+      if (Buffer.byteLength(JSON.stringify(metadata), 'utf8') > 4096) {
+        res.status(400).json({ error: 'VALIDATION_FAILED', message: 'Event metadata is too large.' });
+        return;
+      }
+      await db.recordAnalyticsEvent({ eventType: eventType as AnalyticsEvent['eventType'], path: eventPath, target, metadata });
       res.json({ success: true });
-    } catch (err) {
-      res.status(500).json({ error: 'Failed to record event' });
+    } catch (err: any) {
+      if (err instanceof Error && / is (required|too long|must be text)\./.test(err.message)) {
+        res.status(400).json({ error: 'VALIDATION_FAILED', message: err.message });
+        return;
+      }
+      sendStorageAwareError(res, err, 'Failed to record event');
     }
   });
 
@@ -266,23 +397,28 @@ async function startServer() {
   app.post('/api/admin/login', async (req, res) => {
     try {
       const { username, password } = req.body;
-      const clientIp = (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() || req.ip || 'unknown';
+      const clientIp = req.ip || 'unknown';
 
-      if (!username || !password) {
+      if (typeof username !== 'string' || typeof password !== 'string' || !username.trim() || !password) {
         res.status(400).json({ error: 'Username and password are required' });
         return;
       }
+      if (username.length > 128 || password.length > 1024) {
+        res.status(400).json({ error: 'Username or password exceeds the allowed length.' });
+        return;
+      }
 
-      // Rate limit check (IP+Username and Account-level lockout)
-      const rateLimit = checkLoginRateLimit(clientIp, String(username));
+      // Per-network throttling only. Avoid username-wide lockouts that an attacker
+      // could trigger remotely to deny the legitimate administrator access.
+      const rateLimit = checkLoginRateLimit(clientIp, username);
       if (!rateLimit.allowed) {
         if (rateLimit.isAccountLockout) {
           await db.addAuditLog(
             'Account Locked',
-            String(username),
+            username,
             'auth',
             'admin-login',
-            `Account locked due to exceeding failure threshold (15 attempts/hour) across networks.`
+            `Login throttling triggered for this network.`
           );
         } else {
           await db.addAuditLog(
@@ -304,7 +440,7 @@ async function startServer() {
       const auth = await db.authenticateAdmin(String(username), String(password));
       if (!auth.success) {
         // Record failed attempt
-        const { isNowLocked } = recordFailedLogin(clientIp, String(username));
+        const { isNowLocked } = recordFailedLogin(clientIp, username);
         await db.addAuditLog(
           'Failed Login Attempt',
           String(username),
@@ -328,7 +464,7 @@ async function startServer() {
       }
 
       // Successful login - clear failed attempts
-      clearLoginAttempts(clientIp, String(username));
+      clearLoginAttempts(clientIp, username);
 
       res.json({
         success: true,
@@ -337,23 +473,27 @@ async function startServer() {
       });
     } catch (err: any) {
       console.error('Login error:', err);
-      res.status(500).json({ error: 'Internal server error during login' });
+      sendStorageAwareError(res, err, 'Internal server error during login');
     }
   });
 
   app.post('/api/admin/logout', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
-    const authHeader = req.headers.authorization;
-    let token = '';
-    if (authHeader && authHeader.startsWith('Bearer ')) {
-      token = authHeader.substring(7).trim();
-    } else if (req.headers['x-admin-token']) {
-      token = String(req.headers['x-admin-token']).trim();
-    }
+    try {
+      const authHeader = req.headers.authorization;
+      let token = '';
+      if (authHeader && authHeader.startsWith('Bearer ')) {
+        token = authHeader.substring(7).trim();
+      } else if (req.headers['x-admin-token']) {
+        token = String(req.headers['x-admin-token']).trim();
+      }
 
-    if (token) {
-      await db.deleteSession(token);
+      if (token) {
+        await db.deleteSession(token);
+      }
+      res.json({ success: true, message: 'Logged out successfully' });
+    } catch (err) {
+      sendStorageAwareError(res, err, 'Failed to log out');
     }
-    res.json({ success: true, message: 'Logged out successfully' });
   });
 
   // Revoke all sessions
@@ -371,7 +511,7 @@ async function startServer() {
       });
     } catch (err: any) {
       console.error('Error revoking sessions:', err);
-      res.status(500).json({ error: 'Failed to revoke sessions' });
+      sendStorageAwareError(res, err, 'Failed to revoke sessions');
     }
   });
 
@@ -411,7 +551,7 @@ async function startServer() {
         user: result.user
       });
     } catch (err) {
-      res.status(500).json({ error: 'Failed to update password' });
+      sendStorageAwareError(res, err, 'Failed to update password');
     }
   });
 
@@ -437,26 +577,26 @@ async function startServer() {
         upcomingBookings
       });
     } catch (err) {
-      res.status(500).json({ error: 'Failed to retrieve dashboard stats' });
+      sendStorageAwareError(res, err, 'Failed to retrieve dashboard stats');
     }
   });
 
   // Inquiries Management
-  app.get('/api/admin/inquiries', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
+  app.get('/api/admin/inquiries', requireAdminAuth, asyncRoute(async (req: AuthenticatedRequest, res) => {
     const search = req.query.search as string;
     const status = req.query.status as string;
     const inquiries = await db.getInquiries(search, status);
     res.json(inquiries);
-  });
+  }));
 
-  app.get('/api/admin/inquiries/:id', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
+  app.get('/api/admin/inquiries/:id', requireAdminAuth, asyncRoute(async (req: AuthenticatedRequest, res) => {
     const inquiry = await db.getInquiryById(req.params.id);
     if (!inquiry) {
       res.status(404).json({ error: 'Inquiry not found' });
       return;
     }
     res.json(inquiry);
-  });
+  }));
 
   app.patch('/api/admin/inquiries/:id', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
     try {
@@ -467,7 +607,7 @@ async function startServer() {
       }
       res.json(updated);
     } catch (err) {
-      res.status(500).json({ error: 'Failed to update inquiry' });
+      sendOperationError(res, err, 'Failed to update inquiry');
     }
   });
 
@@ -510,25 +650,33 @@ async function startServer() {
 
       res.status(201).json({ success: true, booking });
     } catch (err) {
-      res.status(500).json({ error: 'Failed to convert inquiry to booking' });
+      sendOperationError(res, err, 'Failed to convert inquiry to booking');
     }
   });
 
   app.delete('/api/admin/inquiries/:id', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
-    const success = await db.deleteInquiry(req.params.id, req.adminUser!.username);
-    if (!success) {
-      res.status(404).json({ error: 'Inquiry not found' });
-      return;
+    try {
+      const success = await db.deleteInquiry(req.params.id, req.adminUser!.username);
+      if (!success) {
+        res.status(404).json({ error: 'Inquiry not found' });
+        return;
+      }
+      res.json({ success: true });
+    } catch (err) {
+      sendOperationError(res, err, 'Failed to delete inquiry');
     }
-    res.json({ success: true });
   });
 
   // Bookings Management
   app.get('/api/admin/bookings', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
-    const search = req.query.search as string;
-    const status = req.query.status as string;
-    const bookings = await db.getBookings(search, status);
-    res.json(bookings);
+    try {
+      const search = req.query.search as string;
+      const status = req.query.status as string;
+      const bookings = await db.getBookings(search, status);
+      res.json(bookings);
+    } catch (err) {
+      sendOperationError(res, err, 'Failed to retrieve bookings');
+    }
   });
 
   app.post('/api/admin/bookings', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
@@ -551,17 +699,21 @@ async function startServer() {
       const booking = await db.createBooking(payload, req.adminUser!.username);
       res.status(201).json(booking);
     } catch (err) {
-      res.status(500).json({ error: 'Failed to create booking' });
+      sendOperationError(res, err, 'Failed to create booking');
     }
   });
 
   app.get('/api/admin/bookings/:id', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
-    const booking = await db.getBookingById(req.params.id);
-    if (!booking) {
-      res.status(404).json({ error: 'Booking not found' });
-      return;
+    try {
+      const booking = await db.getBookingById(req.params.id);
+      if (!booking) {
+        res.status(404).json({ error: 'Booking not found' });
+        return;
+      }
+      res.json(booking);
+    } catch (err) {
+      sendOperationError(res, err, 'Failed to retrieve booking');
     }
-    res.json(booking);
   });
 
   app.patch('/api/admin/bookings/:id', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
@@ -594,7 +746,13 @@ async function startServer() {
 
       const updates = {
         ...req.body,
-        ...finValidation.sanitized
+        quoteAmount: finValidation.sanitized.quoteAmount,
+        depositAmount: finValidation.sanitized.depositAmount,
+        additionalPayment: finValidation.sanitized.additionalPayment,
+        finalPayment: finValidation.sanitized.finalPayment,
+        refundAmount: finValidation.sanitized.refundAmount,
+        originalAmount: finValidation.sanitized.originalAmount,
+        exchangeRate: finValidation.sanitized.exchangeRate
       };
 
       const updated = await db.updateBooking(req.params.id, updates, req.adminUser!.username);
@@ -604,34 +762,38 @@ async function startServer() {
       }
       res.json(updated);
     } catch (err) {
-      res.status(500).json({ error: 'Failed to update booking' });
+      sendOperationError(res, err, 'Failed to update booking');
     }
   });
 
   app.delete('/api/admin/bookings/:id', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
-    const success = await db.deleteBooking(req.params.id, req.adminUser!.username);
-    if (!success) {
-      res.status(404).json({ error: 'Booking not found' });
-      return;
+    try {
+      const success = await db.deleteBooking(req.params.id, req.adminUser!.username);
+      if (!success) {
+        res.status(404).json({ error: 'Booking not found' });
+        return;
+      }
+      res.json({ success: true });
+    } catch (err) {
+      sendOperationError(res, err, 'Failed to delete booking');
     }
-    res.json({ success: true });
   });
 
   // Clients CRM
-  app.get('/api/admin/clients', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
+  app.get('/api/admin/clients', requireAdminAuth, asyncRoute(async (req: AuthenticatedRequest, res) => {
     const search = req.query.search as string;
     const clients = await db.getClients(search);
     res.json(clients);
-  });
+  }));
 
-  app.get('/api/admin/clients/:id', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
+  app.get('/api/admin/clients/:id', requireAdminAuth, asyncRoute(async (req: AuthenticatedRequest, res) => {
     const clientData = await db.getClientById(req.params.id);
     if (!clientData) {
       res.status(404).json({ error: 'Client not found' });
       return;
     }
     res.json(clientData);
-  });
+  }));
 
   app.patch('/api/admin/clients/:id', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
     try {
@@ -642,22 +804,22 @@ async function startServer() {
       }
       res.json(updated);
     } catch (err) {
-      res.status(500).json({ error: 'Failed to update client' });
+      sendOperationError(res, err, 'Failed to update client');
     }
   });
 
   // Portfolio Management
-  app.get('/api/admin/portfolio', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
+  app.get('/api/admin/portfolio', requireAdminAuth, asyncRoute(async (req: AuthenticatedRequest, res) => {
     const portfolio = await db.getPortfolio(true);
     res.json(portfolio);
-  });
+  }));
 
   app.post('/api/admin/portfolio', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
     try {
       const item = await db.addPortfolioItem(req.body, req.adminUser!.username);
       res.status(200).json(item);
     } catch (err) {
-      res.status(500).json({ error: 'Failed to add portfolio item' });
+      sendStorageAwareError(res, err, 'Failed to add portfolio item');
     }
   });
 
@@ -670,29 +832,29 @@ async function startServer() {
       }
       res.json(updated);
     } catch (err) {
-      res.status(500).json({ error: 'Failed to update portfolio item' });
+      sendStorageAwareError(res, err, 'Failed to update portfolio item');
     }
   });
 
-  app.delete('/api/admin/portfolio/:id', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
+  app.delete('/api/admin/portfolio/:id', requireAdminAuth, asyncRoute(async (req: AuthenticatedRequest, res) => {
     const success = await db.deletePortfolioItem(req.params.id, req.adminUser!.username);
     if (!success) {
       res.status(404).json({ error: 'Portfolio item not found' });
       return;
     }
     res.json({ success: true });
-  });
+  }));
 
-  app.post('/api/admin/portfolio/:id/set-hero', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
+  app.post('/api/admin/portfolio/:id/set-hero', requireAdminAuth, asyncRoute(async (req: AuthenticatedRequest, res) => {
     const success = await db.setHeroImage(req.params.id, req.adminUser!.username);
     if (!success) {
       res.status(404).json({ error: 'Portfolio item not found' });
       return;
     }
     res.json({ success: true });
-  });
+  }));
 
-  app.post('/api/admin/portfolio/portrait', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
+  app.post('/api/admin/portfolio/portrait', requireAdminAuth, asyncRoute(async (req: AuthenticatedRequest, res) => {
     const { url, alt } = req.body;
     if (!url) {
       res.status(400).json({ error: 'Portrait image URL is required' });
@@ -700,7 +862,7 @@ async function startServer() {
     }
     const success = await db.setPhotographerPortrait(url, alt || 'NINETIES SHOTS Photographer Portrait', req.adminUser!.username);
     res.json({ success });
-  });
+  }));
 
   // Portfolio Image Upload (Authenticated Admins Only)
   app.post(
@@ -785,17 +947,17 @@ async function startServer() {
   });
 
   // Services Management
-  app.get('/api/admin/services', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
+  app.get('/api/admin/services', requireAdminAuth, asyncRoute(async (req: AuthenticatedRequest, res) => {
     const services = await db.getServices(true);
     res.json(services);
-  });
+  }));
 
   app.post('/api/admin/services', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
     try {
       const srv = await db.addService(req.body, req.adminUser!.username);
       res.status(201).json(srv);
     } catch (err) {
-      res.status(500).json({ error: 'Failed to add service' });
+      sendStorageAwareError(res, err, 'Failed to add service');
     }
   });
 
@@ -808,41 +970,41 @@ async function startServer() {
       }
       res.json(updated);
     } catch (err) {
-      res.status(500).json({ error: 'Failed to update service' });
+      sendStorageAwareError(res, err, 'Failed to update service');
     }
   });
 
-  app.delete('/api/admin/services/:id', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
+  app.delete('/api/admin/services/:id', requireAdminAuth, asyncRoute(async (req: AuthenticatedRequest, res) => {
     const success = await db.deleteService(req.params.id, req.adminUser!.username);
     if (!success) {
       res.status(404).json({ error: 'Service not found' });
       return;
     }
     res.json({ success: true });
-  });
+  }));
 
   // Settings Management
-  app.get('/api/admin/settings', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
+  app.get('/api/admin/settings', requireAdminAuth, asyncRoute(async (req: AuthenticatedRequest, res) => {
     res.json(await db.getSettings());
-  });
+  }));
 
   app.patch('/api/admin/settings', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
     try {
       const updated = await db.updateSettings(req.body, req.adminUser!.username);
       res.json(updated);
     } catch (err) {
-      res.status(500).json({ error: 'Failed to update settings' });
+      sendStorageAwareError(res, err, 'Failed to update settings');
     }
   });
 
   // Analytics & Audit Logs
-  app.get('/api/admin/analytics', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
+  app.get('/api/admin/analytics', requireAdminAuth, asyncRoute(async (req: AuthenticatedRequest, res) => {
     res.json(await db.getAnalyticsSummary());
-  });
+  }));
 
-  app.get('/api/admin/audit-logs', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
+  app.get('/api/admin/audit-logs', requireAdminAuth, asyncRoute(async (req: AuthenticatedRequest, res) => {
     res.json(await db.getAuditLogs());
-  });
+  }));
 
   // ==================== FINANCE & EXPENSES ENDPOINTS ====================
   // 1. Financial Overview Summary
@@ -855,7 +1017,7 @@ async function startServer() {
       res.json(overview);
     } catch (err) {
       console.error('Error fetching financial overview:', err);
-      res.status(500).json({ error: 'Failed to calculate financial overview' });
+      sendOperationError(res, err, 'Failed to calculate financial overview');
     }
   });
 
@@ -869,7 +1031,7 @@ async function startServer() {
       res.json(analytics);
     } catch (err) {
       console.error('Error fetching financial analytics:', err);
-      res.status(500).json({ error: 'Failed to compute financial analytics' });
+      sendOperationError(res, err, 'Failed to compute financial analytics');
     }
   });
 
@@ -896,7 +1058,7 @@ async function startServer() {
       res.json(transactions);
     } catch (err) {
       console.error('Error fetching financial transactions:', err);
-      res.status(500).json({ error: 'Failed to retrieve transaction ledger' });
+      sendOperationError(res, err, 'Failed to retrieve transaction ledger');
     }
   });
 
@@ -921,7 +1083,7 @@ async function startServer() {
       res.json(expenses);
     } catch (err) {
       console.error('Error fetching expenses:', err);
-      res.status(500).json({ error: 'Failed to retrieve expenses' });
+      sendOperationError(res, err, 'Failed to retrieve expenses');
     }
   });
 
@@ -929,7 +1091,7 @@ async function startServer() {
     try {
       const { amount, description, category, date, paymentMethod, receiptRef, notes } = req.body;
 
-      if (amount === undefined || isNaN(Number(amount)) || Number(amount) <= 0) {
+      if (amount === undefined || !Number.isFinite(Number(amount)) || Number(amount) <= 0) {
         res.status(400).json({ error: 'Validation error: A valid positive expense amount is required.' });
         return;
       }
@@ -954,24 +1116,24 @@ async function startServer() {
       res.status(201).json(expense);
     } catch (err) {
       console.error('Error creating expense:', err);
-      res.status(500).json({ error: 'Failed to create expense entry' });
+      sendOperationError(res, err, 'Failed to create expense entry');
     }
   });
 
-  app.get('/api/admin/expenses/:id', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
+  app.get('/api/admin/expenses/:id', requireAdminAuth, asyncRoute(async (req: AuthenticatedRequest, res) => {
     const expense = await db.getExpenseById(req.params.id);
     if (!expense) {
       res.status(404).json({ error: 'Expense record not found' });
       return;
     }
     res.json(expense);
-  });
+  }));
 
   app.put('/api/admin/expenses/:id', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
     try {
       const { amount, description, category, date, paymentMethod, receiptRef, notes } = req.body;
 
-      if (amount !== undefined && (isNaN(Number(amount)) || Number(amount) < 0)) {
+      if (amount !== undefined && (!Number.isFinite(Number(amount)) || Number(amount) <= 0)) {
         res.status(400).json({ error: 'Validation error: Expense amount must be a positive number.' });
         return;
       }
@@ -997,7 +1159,7 @@ async function startServer() {
       res.json(updated);
     } catch (err) {
       console.error('Error updating expense:', err);
-      res.status(500).json({ error: 'Failed to update expense entry' });
+      sendOperationError(res, err, 'Failed to update expense entry');
     }
   });
 
@@ -1011,7 +1173,7 @@ async function startServer() {
       res.json(updated);
     } catch (err) {
       console.error('Error updating expense:', err);
-      res.status(500).json({ error: 'Failed to update expense entry' });
+      sendOperationError(res, err, 'Failed to update expense entry');
     }
   });
 
@@ -1025,7 +1187,7 @@ async function startServer() {
       res.json({ success: true });
     } catch (err) {
       console.error('Error deleting expense:', err);
-      res.status(500).json({ error: 'Failed to delete expense entry' });
+      sendOperationError(res, err, 'Failed to delete expense entry');
     }
   });
 
@@ -1152,7 +1314,7 @@ async function startServer() {
       });
     } catch (err: any) {
       console.error('Error converting currency:', err);
-      res.status(500).json({ error: 'Server error processing currency conversion.' });
+      sendStorageAwareError(res, err, 'Server error processing currency conversion.');
     }
   });
 
@@ -1162,7 +1324,7 @@ async function startServer() {
       const history = await db.getConversionHistory(50);
       res.json(history);
     } catch (err) {
-      res.status(500).json({ error: 'Failed to retrieve conversion history.' });
+      sendStorageAwareError(res, err, 'Failed to retrieve conversion history.');
     }
   });
 
@@ -1172,7 +1334,7 @@ async function startServer() {
       await db.clearConversionHistory(req.adminUser!.username);
       res.json({ success: true, message: 'Conversion history cleared.' });
     } catch (err) {
-      res.status(500).json({ error: 'Failed to clear conversion history.' });
+      sendStorageAwareError(res, err, 'Failed to clear conversion history.');
     }
   });
 
@@ -1186,7 +1348,7 @@ async function startServer() {
   });
 
   // ==================== VITE & STATIC SERVING ====================
-  if (process.env.NODE_ENV !== 'production') {
+  if (process.env.NODE_ENV !== 'production' && process.env.SERVE_BUILT_FRONTEND !== 'true') {
     const vite = await createViteServer({
       server: { middlewareMode: true, host: '0.0.0.0', port: 3000 },
       appType: 'spa',
@@ -1215,6 +1377,11 @@ async function startServer() {
       }
     }));
 
+    // Never expose server-side bundles or source maps through the public static/SPA routes.
+    app.get(['/server.cjs', '/server.cjs.map'], (_req, res) => {
+      res.status(404).type('text/plain').send('Not found');
+    });
+
     // Asset 404 Protection:
     // Any request to /assets/* that did not match a real file in dist/assets must return HTTP 404.
     // They must NEVER fall through to index.html (preventing MIME type rejection: text/html instead of JS).
@@ -1235,6 +1402,16 @@ async function startServer() {
     });
   }
 
+  // Express 4 does not forward rejected async route promises automatically.
+  // Route handlers wrapped with asyncRoute reach this storage-aware error boundary.
+  app.use((err: any, _req: Request, res: Response, next: NextFunction) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+    sendStorageAwareError(res, err, 'Internal server error');
+  });
+
   const server = app.listen(PORT, '0.0.0.0', async () => {
     const dbHealthy = await db.isHealthy();
     console.log(`[NINETIES SHOTS] Server running on http://0.0.0.0:${PORT}`);
@@ -1251,12 +1428,17 @@ async function startServer() {
   });
 }
 
+// A process that has suffered an uncaught exception or unhandled rejection may
+// be in an undefined state. Log the failure and terminate so the host supervisor
+// can restart a clean process; never continue serving requests in that state.
 process.on('uncaughtException', (err) => {
-  console.error('[NINETIES SHOTS] [UNCAUGHT EXCEPTION]:', err);
+  console.error('[NINETIES SHOTS] [UNCAUGHT EXCEPTION] Fatal; terminating process:', err);
+  process.exit(1);
 });
 
 process.on('unhandledRejection', (reason) => {
-  console.error('[NINETIES SHOTS] [UNHANDLED REJECTION]:', reason);
+  console.error('[NINETIES SHOTS] [UNHANDLED REJECTION] Fatal; terminating process:', reason);
+  process.exit(1);
 });
 
 startServer().catch((err) => {

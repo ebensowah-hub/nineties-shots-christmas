@@ -1,0 +1,45 @@
+name: Integration backend hardening checks
+
+on:
+  push:
+    branches:
+      - integration/safe-backend-hardening
+      - feature/booking-finance-atomicity
+  pull_request:
+    branches:
+      - main
+      - integration/safe-backend-hardening
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --include=dev
+      - name: Report dependency audit findings
+        run: |
+          npm audit --json > "$RUNNER_TEMP/npm-audit.json" || true
+          node -e "const a=require(process.env.RUNNER_TEMP + '/npm-audit.json'); for (const [name,v] of Object.entries(a.vulnerabilities || {})) { const advisories=(v.via || []).filter(x => typeof x === 'object').map(x => ({title:x.title,url:x.url,range:x.range})); console.log(JSON.stringify({name,severity:v.severity,isDirect:v.isDirect,range:v.range,fixAvailable:v.fixAvailable,advisories})); }"
+      - name: Enforce dependency security gate
+        run: npm audit --audit-level=moderate
+      - run: npm run lint
+      - run: npm run test:cloudinary-isolation
+      - run: npm run test:finance
+      - run: npm run test:login-rate-limit
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Test atomic finance operations against Firestore emulator
+        run: npx --yes firebase-tools@14 emulators:exec --only firestore --project demo-nineties-shots-finance --non-interactive "npm run test:finance:transactions"
+      - run: npm run build
+      - name: Build production Docker image
+        run: docker build --pull=false -t nineties-shots-ci .
+      - run: npm run check:prod

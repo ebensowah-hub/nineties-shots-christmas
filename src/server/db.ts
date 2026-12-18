@@ -44,7 +44,7 @@ export interface StoredAdminUser extends AdminUser {
 }
 
 export interface Session {
-  token: string;
+  id: string;
   userId: string;
   username: string;
   createdAt: string;
@@ -80,23 +80,130 @@ export interface DatabaseSchema {
   conversionHistory: CurrencyConversionRecord[];
 }
 
-function sanitizeForFirestore<T extends Record<string, any>>(obj: T): T {
-  const result: any = {};
-  for (const [key, value] of Object.entries(obj)) {
-    if (value !== undefined) {
-      if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
-        result[key] = sanitizeForFirestore(value);
-      } else {
-        result[key] = value;
-      }
-    }
+function isStrictStorageMode(): boolean {
+  return process.env.NODE_ENV === 'production' ||
+    (process.env.NODE_ENV === 'test' && process.env.FORCE_PRODUCTION_STORAGE_GUARD_TEST === 'true');
+}
+
+function sanitizeForFirestore<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map(item => item === undefined ? null : sanitizeForFirestore(item)) as T;
   }
-  return result;
+  if (value === null || typeof value !== 'object' || value instanceof Date) {
+    return value;
+  }
+  const prototype = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== null) {
+    return value;
+  }
+  const result: Record<string, unknown> = {};
+  for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+    if (child !== undefined) result[key] = sanitizeForFirestore(child);
+  }
+  return result as T;
+}
+
+function hashSessionToken(token: string): string {
+  return crypto.createHash('sha256').update(token).digest('hex');
 }
 
 function generateReference(prefix: string = 'NS'): string {
   const randomNum = Math.floor(100000 + Math.random() * 900000);
   return `${prefix}-${randomNum}`;
+}
+
+function roundNonNegativeMoney(value: unknown, fieldName: string, defaultValue: number = 0): number {
+  if (value === undefined || value === null || value === '') return defaultValue;
+  const amount = Number(value);
+  if (!Number.isFinite(amount) || amount < 0 || amount > 1_000_000_000_000) {
+    const error: any = new Error(fieldName + ' must be a finite, non-negative amount.');
+    error.code = 'INVALID_FINANCIAL_VALUE';
+    throw error;
+  }
+  return Math.round((amount + Number.EPSILON) * 100) / 100;
+}
+
+function normalizeExchangeRate(value: unknown): number | undefined {
+  if (value === undefined || value === null || value === '') return undefined;
+  const rate = Number(value);
+  if (!Number.isFinite(rate) || rate <= 0 || rate > 1_000_000_000) {
+    const error: any = new Error('Exchange rate must be a finite positive number no greater than 1,000,000,000.');
+    error.code = 'INVALID_FINANCIAL_VALUE';
+    throw error;
+  }
+  return Math.round(rate * 10000) / 10000;
+}
+
+function isValidDateOnly(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(value + 'T00:00:00.000Z');
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
+function resolveClientIdentityMatch(docs: any[], email: string, phone: string): any | null {
+  const cleanEmail = (email || '').trim().toLowerCase();
+  const cleanPhone = (phone || '').replace(/[^0-9]/g, '');
+  const emailMatches = cleanEmail ? docs.filter((doc: any) => {
+    const candidate = doc.data() as Client;
+    return (candidate.email || '').trim().toLowerCase() === cleanEmail;
+  }) : [];
+  const phoneMatches = cleanPhone ? docs.filter((doc: any) => {
+    const candidate = doc.data() as Client;
+    return (candidate.phone || '').replace(/[^0-9]/g, '') === cleanPhone;
+  }) : [];
+  const matches = new Map<string, any>();
+  [...emailMatches, ...phoneMatches].forEach((doc: any) => matches.set(doc.id, doc));
+  if (matches.size > 1) {
+    const error: any = new Error('Client email and phone match different existing client records. Review the client records before proceeding; no records were merged or changed.');
+    error.code = 'CLIENT_IDENTITY_CONFLICT';
+    throw error;
+  }
+  return matches.values().next().value || null;
+}
+
+function assertClientIdentityAvailable(docs: any[], email: string, phone: string): void {
+  const cleanEmail = (email || '').trim().toLowerCase();
+  const cleanPhone = (phone || '').replace(/[^0-9]/g, '');
+  const conflict = docs.find((doc: any) => {
+    const candidate = doc.data() as Client;
+    const emailMatches = Boolean(cleanEmail) && (candidate.email || '').trim().toLowerCase() === cleanEmail;
+    const phoneMatches = Boolean(cleanPhone) && (candidate.phone || '').replace(/[^0-9]/g, '') === cleanPhone;
+    return emailMatches || phoneMatches;
+  });
+  if (conflict) {
+    const error: any = new Error('This email address or phone number already belongs to another client. Review the client records before changing this profile.');
+    error.code = 'CLIENT_IDENTITY_CONFLICT';
+    throw error;
+  }
+}
+
+function assertNoFinancialHistoryRegression(previous: Booking, next: Booking): void {
+  const oldValues = [previous.depositAmount, previous.additionalPayment, previous.finalPayment, previous.refundAmount].map(v => roundNonNegativeMoney(v, 'Existing financial amount'));
+  const newValues = [next.depositAmount, next.additionalPayment, next.finalPayment, next.refundAmount].map(v => roundNonNegativeMoney(v, 'Updated financial amount'));
+  const oldQuote = roundNonNegativeMoney(previous.quoteAmount, 'Existing quote amount');
+  const newQuote = roundNonNegativeMoney(next.quoteAmount, 'Quote amount');
+  const hasHistory = oldValues.some(v => v > 0) || Number(previous.totalPaid || 0) > 0 || ['Paid', 'Partially Paid', 'Deposit Paid', 'Refunded'].includes(previous.paymentStatus);
+  if (hasHistory && oldQuote !== newQuote) {
+    const error: any = new Error('A booking quote cannot be changed after payment or refund history exists.');
+    error.code = 'FINANCIAL_RECORD_LOCKED';
+    throw error;
+  }
+  for (let i = 0; i < oldValues.length; i++) {
+    if (newValues[i] < oldValues[i]) {
+      const error: any = new Error('Recorded payment and refund amounts cannot be reduced or erased. Record an auditable adjustment instead.');
+      error.code = 'FINANCIAL_RECORD_LOCKED';
+      throw error;
+    }
+  }
+}
+
+function derivePaymentStatus(quote: number, collected: number, refund: number, deposit: number): PaymentStatus {
+  const netPaid = Math.max(0, Math.round((collected - refund + Number.EPSILON) * 100) / 100);
+  if (quote <= 0) return 'Not Set';
+  if (refund > 0 && netPaid === 0) return 'Refunded';
+  if (netPaid >= quote) return 'Paid';
+  if (netPaid > 0) return netPaid === deposit ? 'Deposit Paid' : 'Partially Paid';
+  return 'Unpaid';
 }
 
 export function resolveDateFilter(
@@ -183,7 +290,7 @@ function getDefaultSettings(): DatabaseSchema['settings'] {
   };
 }
 
-class Database {
+export class Database {
   private firestore: Firestore | null = null;
   private app: adminApp.App | null = null;
   private initialized: boolean = false;
@@ -230,6 +337,48 @@ class Database {
     return this.dbFilePath;
   }
 
+  private async runProductionTransaction<T>(
+    operation: (transaction: any, firestore: Firestore) => Promise<T>
+  ): Promise<T> {
+    // Any inquiry-to-booking conversion must be atomic, including preview and
+    // development environments. If Firestore is unavailable, fail closed rather
+    // than creating a booking without safely claiming its source inquiry.
+    if (!this.firestore || !this.firestoreAvailable) {
+      const unavailable: any = new Error('Durable Firestore storage is unavailable; database operation was not committed.');
+      unavailable.code = 'STORAGE_UNAVAILABLE';
+      throw unavailable;
+    }
+    try {
+      return await this.firestore.runTransaction(async (transaction) => operation(transaction, this.firestore!));
+    } catch (err: any) {
+      if (['INVALID_FINANCIAL_VALUE', 'DUPLICATE_CONVERSION', 'RECORD_NOT_FOUND', 'FINANCIAL_RECORD_LOCKED', 'CLIENT_IDENTITY_CONFLICT', 'CLIENT_LINK_REVIEW_REQUIRED'].includes(err?.code)) {
+        throw err;
+      }
+      console.error('[DB] Firestore transaction failure:', err?.code || 'UNKNOWN', err?.message || err);
+      const unavailable: any = new Error('Firestore transaction failed; the database operation was not committed.');
+      unavailable.code = 'STORAGE_UNAVAILABLE';
+      throw unavailable;
+    }
+  }
+
+  private buildAuditLog(
+    action: string,
+    adminUsername: string,
+    recordType: AuditLog['recordType'],
+    recordId: string | undefined,
+    details: string
+  ): AuditLog {
+    return {
+      id: 'log_' + Date.now() + '_' + crypto.randomBytes(4).toString('hex'),
+      action,
+      adminUsername,
+      recordType,
+      recordId: recordId || undefined,
+      details,
+      timestamp: new Date().toISOString()
+    };
+  }
+
   private saveLocalStore(): void {
     try {
       const filePath = this.getDbFilePath();
@@ -262,31 +411,73 @@ class Database {
 
   private setupFirebase(): void {
     try {
-      let projectId = process.env.FIREBASE_PROJECT_ID || process.env.GCP_PROJECT;
+      if (process.env.NODE_ENV === 'test' && process.env.DISABLE_FIRESTORE_FOR_TESTS === 'true') {
+        this.firestore = null;
+        this.firestoreAvailable = false;
+        return;
+      }
+      const isStagingDeployment = process.env.DEPLOYMENT_ENV === 'staging';
+      let projectId = process.env.FIREBASE_PROJECT_ID || (isStagingDeployment ? undefined : process.env.GCP_PROJECT);
       let databaseId = process.env.FIRESTORE_DATABASE_ID || '(default)';
+
+      // A staging service must never silently inherit the Firebase project embedded
+      // in the client app config or fall back to Render's ambient credentials.
+      // Require an explicitly supplied, isolated project and service account.
+      if (isStagingDeployment) {
+        if (!process.env.FIREBASE_PROJECT_ID?.trim()) {
+          throw new Error('Staging requires an explicit FIREBASE_PROJECT_ID; bundled Firebase config fallback is disabled.');
+        }
+        if (!process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim()) {
+          throw new Error('Staging requires an explicit FIREBASE_SERVICE_ACCOUNT_JSON; ambient credentials are disabled.');
+        }
+      }
 
       const configPath = path.join(process.cwd(), 'firebase-applet-config.json');
       if (fs.existsSync(configPath)) {
         try {
           const config = JSON.parse(fs.readFileSync(configPath, 'utf-8'));
-          if (!projectId && config.projectId) {
+          if (!isStagingDeployment && !projectId && config.projectId) {
             projectId = config.projectId;
           }
-          if (config.firestoreDatabaseId) {
+          if (isStagingDeployment && config.projectId && projectId === config.projectId) {
+            throw new Error('Staging FIREBASE_PROJECT_ID must be isolated from the Firebase project embedded in the client app config.');
+          }
+          if (!isStagingDeployment && !process.env.FIRESTORE_DATABASE_ID && config.firestoreDatabaseId) {
             databaseId = config.firestoreDatabaseId;
           }
         } catch (e) {
+          if (isStagingDeployment) throw e;
           console.warn('[DB] Failed to parse firebase-applet-config.json:', e);
         }
       }
 
       const existingApps = adminApp.getApps();
-      if (existingApps.length > 0) {
-        this.app = existingApps[0];
+      const defaultApp = existingApps.find((candidate) => candidate.name === '[DEFAULT]');
+      if (defaultApp) {
+        this.app = defaultApp;
       } else {
-        this.app = adminApp.initializeApp({
-          projectId: projectId || undefined
-        });
+        const serviceAccountJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+        if (serviceAccountJson) {
+          const serviceAccount = JSON.parse(serviceAccountJson);
+          if (!serviceAccount.project_id || !serviceAccount.client_email || !serviceAccount.private_key) {
+            throw new Error('FIREBASE_SERVICE_ACCOUNT_JSON is missing project_id, client_email, or private_key.');
+          }
+          if (projectId && serviceAccount.project_id !== projectId) {
+            throw new Error('FIREBASE_SERVICE_ACCOUNT_JSON project_id does not match FIREBASE_PROJECT_ID.');
+          }
+          this.app = adminApp.initializeApp({
+            credential: adminApp.cert({
+              projectId: serviceAccount.project_id,
+              clientEmail: serviceAccount.client_email,
+              privateKey: String(serviceAccount.private_key).replace(/\\n/g, '\n')
+            }),
+            projectId: serviceAccount.project_id
+          });
+        } else {
+          this.app = adminApp.initializeApp({
+            projectId: projectId || undefined
+          });
+        }
       }
 
       this.firestore = databaseId && databaseId !== '(default)'
@@ -303,7 +494,13 @@ class Database {
 
   private getDB(): any {
     const self = this;
+    const isProduction = isStrictStorageMode();
     const isOnline = self.firestore !== null && self.firestoreAvailable;
+    if (isProduction && !isOnline) {
+      const error: any = new Error('Durable Firestore storage is unavailable; production data operations are disabled.');
+      error.code = 'STORAGE_UNAVAILABLE';
+      throw error;
+    }
 
     return {
       batch: () => {
@@ -361,16 +558,25 @@ class Database {
             }
           },
           commit: async () => {
-            for (const op of operations) {
-              op();
+            if (isProduction && !realBatch) {
+              self.firestoreAvailable = false;
+              const error: any = new Error('Durable Firestore batch is unavailable; no local-only batch was committed.');
+              error.code = 'STORAGE_UNAVAILABLE';
+              throw error;
             }
             if (realBatch) {
               try {
                 await realBatch.commit();
               } catch (err: any) {
-                console.warn('[DB] Firestore batch commit error:', err.message);
                 self.firestoreAvailable = false;
+                const error: any = new Error('Firestore batch commit failed; the operation was not accepted.');
+                error.code = 'STORAGE_UNAVAILABLE';
+                throw error;
               }
+            }
+            // Local-only batch writes are permitted only outside production.
+            if (!isProduction) {
+              for (const op of operations) op();
             }
           }
         };
@@ -418,14 +624,21 @@ class Database {
             get: async () => {
               if (isOnline && realDocRef) {
                 try {
-                  const snap = await realDocRef.get();
-                  return snap;
+                  return await realDocRef.get();
                 } catch (err: any) {
-                  if (self.firestoreAvailable) {
-                    console.warn(`[DB] Firestore doc get error on ${colName}/${id} (${err.message}). Using local store.`);
-                    self.firestoreAvailable = false;
+                  self.firestoreAvailable = false;
+                  if (isProduction) {
+                    const error: any = new Error('Firestore read failed; local fallback is disabled in production.');
+                    error.code = 'STORAGE_UNAVAILABLE';
+                    throw error;
                   }
+                  console.warn(`[DB] Firestore doc get error on ${colName}/${id} (${err.message}). Using local store in non-production mode.`);
                 }
+              }
+              if (isProduction) {
+                const error: any = new Error('Durable Firestore document reference is unavailable.');
+                error.code = 'STORAGE_UNAVAILABLE';
+                throw error;
               }
               if (colName === 'settings') {
                 return {
@@ -435,7 +648,7 @@ class Database {
                 };
               }
               const list = getColList();
-              const item = list.find((it: any) => it.id === id || (colName === 'sessions' && it.token === id));
+              const item = list.find((it: any) => it.id === id);
               return {
                 id,
                 exists: !!item,
@@ -445,73 +658,100 @@ class Database {
 
             set: async (data: any) => {
               const cleanData = sanitizeForFirestore(data);
+              if (isProduction) {
+                if (!isOnline || !realDocRef) {
+                  self.firestoreAvailable = false;
+                  const error: any = new Error('Durable Firestore document reference is unavailable; write rejected.');
+                  error.code = 'STORAGE_UNAVAILABLE';
+                  throw error;
+                }
+                try {
+                  await realDocRef.set(cleanData);
+                } catch (err: any) {
+                  self.firestoreAvailable = false;
+                  const error: any = new Error('Firestore write failed; local fallback is disabled in production.');
+                  error.code = 'STORAGE_UNAVAILABLE';
+                  throw error;
+                }
+              }
               if (colName === 'settings') {
                 self.localStore.settings = { ...self.localStore.settings, ...cleanData };
                 self.saveLocalStore();
               } else {
                 const list = getColList();
-                const lookupKey = colName === 'sessions' ? 'token' : 'id';
+                const lookupKey = 'id';
                 const matchVal = cleanData[lookupKey] || id;
                 const idx = list.findIndex((it: any) => it[lookupKey] === matchVal);
                 const toStore = { ...cleanData, [lookupKey]: matchVal };
-                if (idx >= 0) {
-                  list[idx] = toStore;
-                } else {
-                  list.push(toStore);
-                }
+                if (idx >= 0) list[idx] = toStore;
+                else list.push(toStore);
                 setColList(list);
               }
-
-              if (isOnline && realDocRef) {
-                try {
-                  await realDocRef.set(cleanData);
-                } catch (err: any) {
-                  console.warn(`[DB] Firestore doc set error on ${colName}/${id} (${err.message}).`);
-                  self.firestoreAvailable = false;
-                }
+              if (!isProduction && isOnline && realDocRef) {
+                try { await realDocRef.set(cleanData); }
+                catch (err: any) { self.firestoreAvailable = false; }
               }
             },
 
             update: async (data: any) => {
               const cleanData = sanitizeForFirestore(data);
+              if (isProduction) {
+                if (!isOnline || !realDocRef) {
+                  self.firestoreAvailable = false;
+                  const error: any = new Error('Durable Firestore document reference is unavailable; update rejected.');
+                  error.code = 'STORAGE_UNAVAILABLE';
+                  throw error;
+                }
+                try { await realDocRef.update(cleanData); }
+                catch (err: any) {
+                  self.firestoreAvailable = false;
+                  const error: any = new Error('Firestore update failed; local fallback is disabled in production.');
+                  error.code = 'STORAGE_UNAVAILABLE';
+                  throw error;
+                }
+              }
               if (colName === 'settings') {
                 self.localStore.settings = { ...self.localStore.settings, ...cleanData };
                 self.saveLocalStore();
               } else {
                 const list = getColList();
-                const lookupKey = colName === 'sessions' ? 'token' : 'id';
+                const lookupKey = 'id';
                 const idx = list.findIndex((it: any) => it[lookupKey] === id);
                 if (idx >= 0) {
                   list[idx] = { ...list[idx], ...cleanData };
                   setColList(list);
                 }
               }
-
-              if (isOnline && realDocRef) {
-                try {
-                  await realDocRef.update(cleanData);
-                } catch (err: any) {
-                  console.warn(`[DB] Firestore doc update error on ${colName}/${id} (${err.message}).`);
-                  self.firestoreAvailable = false;
-                }
+              if (!isProduction && isOnline && realDocRef) {
+                try { await realDocRef.update(cleanData); }
+                catch (err: any) { self.firestoreAvailable = false; }
               }
             },
 
             delete: async () => {
+              if (isProduction) {
+                if (!isOnline || !realDocRef) {
+                  self.firestoreAvailable = false;
+                  const error: any = new Error('Durable Firestore document reference is unavailable; delete rejected.');
+                  error.code = 'STORAGE_UNAVAILABLE';
+                  throw error;
+                }
+                try { await realDocRef.delete(); }
+                catch (err: any) {
+                  self.firestoreAvailable = false;
+                  const error: any = new Error('Firestore delete failed; local fallback is disabled in production.');
+                  error.code = 'STORAGE_UNAVAILABLE';
+                  throw error;
+                }
+              }
               if (colName !== 'settings') {
                 const list = getColList();
-                const lookupKey = colName === 'sessions' ? 'token' : 'id';
-                const filtered = list.filter((it: any) => it[lookupKey] !== id);
-                setColList(filtered);
+                const lookupKey = 'id';
+                setColList(list.filter((it: any) => it[lookupKey] !== id));
               }
-
-              if (isOnline && realDocRef) {
-                try {
-                  await realDocRef.delete();
-                } catch (err: any) {
-                  console.warn(`[DB] Firestore doc delete error on ${colName}/${id} (${err.message}).`);
-                  self.firestoreAvailable = false;
-                }
+              if (!isProduction && isOnline && realDocRef) {
+                try { await realDocRef.delete(); }
+                catch (err: any) { self.firestoreAvailable = false; }
               }
             }
           };
@@ -520,21 +760,27 @@ class Database {
         return {
           get: async () => {
             if (isOnline && realCol) {
-              try {
-                const snap = await realCol.get();
-                return snap;
-              } catch (err: any) {
-                if (self.firestoreAvailable) {
-                  console.warn(`[DB] Firestore query error on ${colName} (${err.message}). Using local store.`);
-                  self.firestoreAvailable = false;
+              try { return await realCol.get(); }
+              catch (err: any) {
+                self.firestoreAvailable = false;
+                if (isProduction) {
+                  const error: any = new Error('Firestore query failed; local fallback is disabled in production.');
+                  error.code = 'STORAGE_UNAVAILABLE';
+                  throw error;
                 }
+                console.warn(`[DB] Firestore query error on ${colName} (${err.message}). Using local store in non-production mode.`);
               }
+            }
+            if (isProduction) {
+              const error: any = new Error('Durable Firestore collection is unavailable.');
+              error.code = 'STORAGE_UNAVAILABLE';
+              throw error;
             }
             const list = getColList();
             return {
               empty: list.length === 0,
               docs: list.map((item: any) => {
-                const docId = item.id || (colName === 'sessions' ? item.token : undefined) || (colName === 'settings' ? 'global' : 'item');
+                const docId = item.id || (colName === 'settings' ? 'global' : 'item');
                 return {
                   id: docId,
                   exists: true,
@@ -557,8 +803,18 @@ class Database {
     // Load any existing local store state
     this.loadLocalStore();
 
+    // Remove legacy sessions that stored bearer tokens in plaintext. Their tokens
+    // are no longer accepted because validation now looks up SHA-256 document IDs.
+    const legacyLocalSessions = this.localStore.sessions.filter((session: any) => Boolean(session?.token));
+    if (legacyLocalSessions.length > 0) {
+      this.localStore.sessions = this.localStore.sessions.filter((session: any) => !session?.token);
+      this.saveLocalStore();
+    }
+
     // Verify admin accounts in local store
-    const envResetPassword = (process.env.ADMIN_RESET_PASSWORD || process.env.ADMIN_INITIAL_PASSWORD)?.trim();
+    const envResetPassword = process.env.ADMIN_RESET_PASSWORD?.trim();
+    const envInitialPassword = process.env.ADMIN_INITIAL_PASSWORD?.trim();
+    const configuredInitialPassword = envResetPassword || envInitialPassword;
     const envAdminUsername = (process.env.ADMIN_USERNAME?.trim() || 'admin').toLowerCase();
 
     if (this.localStore.adminUsers.length === 0) {
@@ -566,8 +822,8 @@ class Database {
       let plainPassword = '';
       let generated = false;
 
-      if (envResetPassword && envResetPassword.length >= 8) {
-        plainPassword = envResetPassword;
+      if (configuredInitialPassword && configuredInitialPassword.length >= 8) {
+        plainPassword = configuredInitialPassword;
       } else {
         plainPassword = `NS-${crypto.randomBytes(6).toString('hex')}`;
         generated = true;
@@ -577,12 +833,10 @@ class Database {
       const defaultPasswordHash = bcrypt.hashSync(plainPassword, salt);
 
       if (generated) {
-        console.log('\n' + '='.repeat(72));
-        console.log('[NINETIES SHOTS] INITIAL ADMINISTRATOR ACCOUNT PROVISIONED');
-        console.log(`Username: ${envAdminUsername}`);
-        console.log(`Initial Password: ${plainPassword}`);
-        console.log('SAVE THIS PASSWORD NOW — IT WILL NOT BE SHOWN AGAIN.');
-        console.log('='.repeat(72) + '\n');
+        // Never print generated credentials. Configure ADMIN_INITIAL_PASSWORD
+        // or ADMIN_RESET_PASSWORD through the hosting provider's secret store
+        // before enabling administrator access.
+        console.warn('[NINETIES SHOTS] An initial administrator was provisioned with a generated credential. For secure access, set ADMIN_INITIAL_PASSWORD or ADMIN_RESET_PASSWORD in the hosting secret store; credentials are never written to logs.');
       }
 
       const initialAdmin: StoredAdminUser = {
@@ -598,7 +852,7 @@ class Database {
       this.localStore.adminUsers = [initialAdmin];
       this.saveLocalStore();
     } else if (envResetPassword && envResetPassword.length >= 8) {
-      const targetAdmin = this.localStore.adminUsers.find(a => a.username.toLowerCase() === envAdminUsername) || this.localStore.adminUsers[0];
+      const targetAdmin = this.localStore.adminUsers.find(a => a.username.toLowerCase() === envAdminUsername);
       if (targetAdmin && !bcrypt.compareSync(envResetPassword, targetAdmin.passwordHash)) {
         const salt = bcrypt.genSaltSync(10);
         targetAdmin.passwordHash = bcrypt.hashSync(envResetPassword, salt);
@@ -628,10 +882,64 @@ class Database {
         const adminCol = realDb.collection('adminUsers');
         const adminSnaps = await adminCol.get();
         if (adminSnaps.empty) {
+          if (isStrictStorageMode() && (!configuredInitialPassword || configuredInitialPassword.length < 8)) {
+            throw new Error('Production administrator provisioning requires ADMIN_INITIAL_PASSWORD or ADMIN_RESET_PASSWORD (minimum 8 characters) in the hosting secret store.');
+          }
+          if (isStrictStorageMode()) {
+            const passwordHash = bcrypt.hashSync(configuredInitialPassword!, bcrypt.genSaltSync(10));
+            this.localStore.adminUsers = [{
+              id: 'admin_1',
+              username: envAdminUsername,
+              name: 'Nineties Shots Admin',
+              role: 'owner',
+              passwordHash,
+              mustChangePassword: true,
+              createdAt: new Date().toISOString()
+            }];
+            this.saveLocalStore();
+          }
           console.log('[DB] Seeding administrator account into Firestore...');
           for (const a of this.localStore.adminUsers) {
             await adminCol.doc(a.id).set(sanitizeForFirestore(a));
           }
+        } else if (envResetPassword && envResetPassword.length >= 8) {
+          const target = adminSnaps.docs.find((doc) => String(doc.data().username || '').toLowerCase() === envAdminUsername);
+          if (!target) {
+            throw new Error('ADMIN_RESET_PASSWORD was supplied, but ADMIN_USERNAME does not match an existing administrator. No account was changed.');
+          }
+          const resetFingerprint = crypto.createHash('sha256').update(envResetPassword).digest('hex');
+          const resetMarkerRef = realDb.collection('systemConfig').doc('adminPasswordReset');
+          await realDb.runTransaction(async (transaction) => {
+            const [latestAdminSnap, resetMarkerSnap] = await Promise.all([
+              transaction.get(target.ref),
+              transaction.get(resetMarkerRef)
+            ]);
+            if (resetMarkerSnap.exists && resetMarkerSnap.data()?.secretFingerprint === resetFingerprint) return;
+            if (!latestAdminSnap.exists) {
+              throw new Error('Configured administrator disappeared during password reset.');
+            }
+            const latestAdmin = latestAdminSnap.data() as StoredAdminUser;
+            const needsPasswordChange = !bcrypt.compareSync(envResetPassword, latestAdmin.passwordHash);
+            let sessions: any = null;
+            if (needsPasswordChange) sessions = await transaction.get(realDb.collection('sessions'));
+            if (needsPasswordChange) {
+              const passwordHash = bcrypt.hashSync(envResetPassword, bcrypt.genSaltSync(10));
+              const audit = this.buildAuditLog(
+                'Admin Password Reset', latestAdmin.username, 'auth', latestAdmin.id,
+                'One-time configured startup password reset applied; existing administrator sessions invalidated'
+              );
+              transaction.update(target.ref, { passwordHash, mustChangePassword: true });
+              sessions.docs
+                .filter((doc: any) => doc.data().userId === latestAdmin.id)
+                .forEach((doc: any) => transaction.delete(doc.ref));
+              transaction.set(realDb.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+            }
+            transaction.set(resetMarkerRef, {
+              secretFingerprint: resetFingerprint,
+              appliedAt: new Date().toISOString()
+            });
+          });
+          console.log('[DB] One-time administrator reset configuration processed; repeat startups will not reapply the same secret.');
         }
 
         // 3. Seed portfolio if collection is completely empty
@@ -660,14 +968,31 @@ class Database {
           await batch.commit();
         }
 
+        // Remove legacy Firestore session documents containing plaintext bearer tokens.
+        // Chunk deletes below Firestore's 500-write batch ceiling; hashed sessions are untouched.
+        const sessionsCollection = realDb.collection('sessions');
+        const legacySessionDocs = (await sessionsCollection.get()).docs
+          .filter((doc: any) => Object.prototype.hasOwnProperty.call(doc.data() || {}, 'token'));
+        for (let offset = 0; offset < legacySessionDocs.length; offset += 400) {
+          const batch = realDb.batch();
+          legacySessionDocs.slice(offset, offset + 400).forEach((doc: any) => batch.delete(doc.ref));
+          await batch.commit();
+        }
+
         this.firestoreAvailable = true;
         console.log('[DB] Firestore initialized and synchronized successfully.');
       } catch (err: any) {
-        console.warn(`[DB] [RESILIENT STARTUP] Firestore connection unavailable or permission denied: ${err.message}. Seamlessly operating with local store.`);
         this.firestoreAvailable = false;
+        console.error(`[DB] Firestore initialization or seeding failed: ${err.message}`);
+        if (isStrictStorageMode()) throw err;
+        console.warn('[DB] Local-store fallback is restricted to non-production environments.');
       }
     } else {
       this.firestoreAvailable = false;
+    }
+
+    if (isStrictStorageMode() && (!this.firestore || !this.firestoreAvailable)) {
+      throw new Error('Production startup blocked: durable Firestore storage is unavailable. Configure and verify Firebase Admin credentials and IAM before serving traffic.');
     }
 
     this.initialized = true;
@@ -684,7 +1009,7 @@ class Database {
         this.firestoreAvailable = false;
       }
     }
-    return this.initialized && this.localStore.portfolio.length > 0;
+    return !isStrictStorageMode() && this.initialized && this.localStore.portfolio.length > 0;
   }
 
   // ==================== AUTH & SESSION MANAGEMENT ====================
@@ -692,18 +1017,37 @@ class Database {
     username: string,
     plainPassword: string
   ): Promise<{ success: boolean; user?: AdminUser; token?: string; error?: string }> {
+    if (isStrictStorageMode()) {
+      const token = crypto.randomBytes(32).toString('hex');
+      const createdAt = new Date().toISOString();
+      const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+      return this.runProductionTransaction(async (transaction, firestore) => {
+        const adminSnaps = await transaction.get(firestore.collection('adminUsers'));
+        const adminDoc = adminSnaps.docs.find((doc: any) =>
+          String(doc.data().username || '').toLowerCase() === username.trim().toLowerCase()
+        );
+        if (!adminDoc) return { success: false, error: 'Invalid credentials' };
+        const admin = adminDoc.data() as StoredAdminUser;
+        if (!bcrypt.compareSync(plainPassword, admin.passwordHash)) {
+          return { success: false, error: 'Invalid credentials' };
+        }
+        const session: Session = { id: hashSessionToken(token), userId: admin.id, username: admin.username, createdAt, expiresAt };
+        const audit = this.buildAuditLog('Admin Login', admin.username, 'auth', admin.id, 'Successful administrator login');
+        transaction.set(firestore.collection('sessions').doc(session.id), sanitizeForFirestore(session));
+        transaction.update(adminDoc.ref, { lastLoginAt: createdAt });
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+        const { passwordHash: _, ...safeUser } = admin;
+        return {
+          success: true,
+          user: { ...safeUser, mustChangePassword: Boolean(admin.mustChangePassword) },
+          token
+        };
+      });
+    }
     const db = this.getDB();
     const adminSnaps = await db.collection('adminUsers').get();
     const admins = adminSnaps.docs.map(d => d.data() as StoredAdminUser);
     let admin = admins.find(u => u.username.toLowerCase() === username.trim().toLowerCase());
-
-    // Fallback: If not found by exact match and username is 'admin' or 'nineties' or there is only one admin account
-    if (!admin && admins.length > 0) {
-      const lower = username.trim().toLowerCase();
-      if (lower === 'admin' || lower === 'nineties' || admins.length === 1) {
-        admin = admins[0];
-      }
-    }
 
     if (!admin) {
       return { success: false, error: 'Invalid credentials' };
@@ -718,14 +1062,14 @@ class Database {
     const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
 
     const session: Session = {
-      token,
+      id: hashSessionToken(token),
       userId: admin.id,
       username: admin.username,
       createdAt: new Date().toISOString(),
       expiresAt
     };
 
-    await db.collection('sessions').doc(token).set(sanitizeForFirestore(session));
+    await db.collection('sessions').doc(session.id).set(sanitizeForFirestore(session));
     await db.collection('adminUsers').doc(admin.id).update({ lastLoginAt: new Date().toISOString() });
 
     await this.addAuditLog('Admin Login', admin.username, 'auth', admin.id, 'Successful administrator login');
@@ -745,7 +1089,7 @@ class Database {
     if (!token) return null;
     try {
       const db = this.getDB();
-      const sessionRef = db.collection('sessions').doc(token);
+      const sessionRef = db.collection('sessions').doc(hashSessionToken(token));
       const sessionSnap = await sessionRef.get();
       if (!sessionSnap.exists) return null;
 
@@ -767,6 +1111,7 @@ class Database {
       };
     } catch (err) {
       console.error('[DB] Error validating session:', err);
+      if (isStrictStorageMode()) throw err;
       return null;
     }
   }
@@ -775,13 +1120,27 @@ class Database {
     if (!token) return;
     try {
       const db = this.getDB();
-      await db.collection('sessions').doc(token).delete();
+      await db.collection('sessions').doc(hashSessionToken(token)).delete();
     } catch (err) {
       console.error('[DB] Error deleting session:', err);
+      if (isStrictStorageMode()) throw err;
     }
   }
 
   public async revokeAllSessions(userId: string, adminUsername: string = 'admin'): Promise<number> {
+    if (isStrictStorageMode()) {
+      return this.runProductionTransaction(async (transaction, firestore) => {
+        const sessionsSnap = await transaction.get(firestore.collection('sessions'));
+        const userSessions = sessionsSnap.docs.filter((doc: any) => (doc.data() as Session).userId === userId);
+        const audit = this.buildAuditLog(
+          'Revoke All Sessions', adminUsername, 'auth', userId,
+          `Revoked ${userSessions.length} active sessions`
+        );
+        userSessions.forEach((doc: any) => transaction.delete(doc.ref));
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+        return userSessions.length;
+      });
+    }
     const db = this.getDB();
     const sessionsSnaps = await db.collection('sessions').get();
     const userSessions = sessionsSnaps.docs.filter(d => (d.data() as Session).userId === userId);
@@ -802,6 +1161,48 @@ class Database {
     newPlain: string,
     adminUsername: string
   ): Promise<{ success: boolean; error?: string; newToken?: string; user?: AdminUser }> {
+    if (!newPlain || newPlain.length < 8) {
+      return { success: false, error: 'New password must be at least 8 characters long' };
+    }
+    if (isStrictStorageMode()) {
+      const newHash = bcrypt.hashSync(newPlain, bcrypt.genSaltSync(10));
+      const newToken = crypto.randomBytes(32).toString('hex');
+      const now = new Date().toISOString();
+      const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+      return this.runProductionTransaction(async (transaction, firestore) => {
+        const adminRef = firestore.collection('adminUsers').doc(userId);
+        const adminSnap = await transaction.get(adminRef);
+        if (!adminSnap.exists) return { success: false, error: 'Administrator not found' };
+        const admin = adminSnap.data() as StoredAdminUser;
+        if (!bcrypt.compareSync(currentPlain, admin.passwordHash)) {
+          return { success: false, error: 'Current password is incorrect' };
+        }
+        const sessionsSnap = await transaction.get(firestore.collection('sessions'));
+        const audit = this.buildAuditLog(
+          'Password Changed', adminUsername, 'auth', admin.id,
+          'Admin password successfully updated and existing sessions invalidated'
+        );
+        transaction.update(adminRef, { passwordHash: newHash, mustChangePassword: false });
+        sessionsSnap.docs
+          .filter((doc: any) => (doc.data() as Session).userId === userId)
+          .forEach((doc: any) => transaction.delete(doc.ref));
+        const sessionId = hashSessionToken(newToken);
+        transaction.set(firestore.collection('sessions').doc(sessionId), sanitizeForFirestore({
+          id: sessionId,
+          userId: admin.id,
+          username: admin.username,
+          createdAt: now,
+          expiresAt
+        }));
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+        const { passwordHash: _, ...userSafe } = admin;
+        return {
+          success: true,
+          newToken,
+          user: { ...userSafe, mustChangePassword: false }
+        };
+      });
+    }
     const db = this.getDB();
     const adminRef = db.collection('adminUsers').doc(userId);
     const adminSnap = await adminRef.get();
@@ -834,8 +1235,9 @@ class Database {
     // Create a fresh new valid session
     const newToken = crypto.randomBytes(32).toString('hex');
     const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
-    await db.collection('sessions').doc(newToken).set(sanitizeForFirestore({
-      token: newToken,
+    const sessionId = hashSessionToken(newToken);
+    await db.collection('sessions').doc(sessionId).set(sanitizeForFirestore({
+      id: sessionId,
       userId: admin.id,
       username: admin.username,
       createdAt: new Date().toISOString(),
@@ -859,10 +1261,30 @@ class Database {
     if (!newPlain || newPlain.length < 8) {
       throw new Error('Password must be at least 8 characters long');
     }
+    if (isStrictStorageMode()) {
+      const newHash = bcrypt.hashSync(newPlain, bcrypt.genSaltSync(10));
+      return this.runProductionTransaction(async (transaction, firestore) => {
+        const adminSnaps = await transaction.get(firestore.collection('adminUsers'));
+        const adminDoc = adminSnaps.docs.find((doc: any) =>
+          String(doc.data().username || '').toLowerCase() === adminUsername.toLowerCase()
+        );
+        if (!adminDoc) return false;
+        const admin = adminDoc.data() as StoredAdminUser;
+        const sessionsSnap = await transaction.get(firestore.collection('sessions'));
+        const audit = this.buildAuditLog(
+          'Admin Password Reset', admin.username, 'auth', admin.id,
+          'Administrator password reset via server CLI/recovery'
+        );
+        transaction.update(adminDoc.ref, { passwordHash: newHash, mustChangePassword: false });
+        sessionsSnap.docs.forEach((doc: any) => transaction.delete(doc.ref));
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+        return true;
+      });
+    }
     const db = this.getDB();
     const adminSnaps = await db.collection('adminUsers').get();
     const admins = adminSnaps.docs.map(d => d.data() as StoredAdminUser);
-    const admin = admins.find(u => u.username.toLowerCase() === adminUsername.toLowerCase()) || admins[0];
+    const admin = admins.find(u => u.username.toLowerCase() === adminUsername.toLowerCase());
     if (!admin) return false;
 
     const newHash = bcrypt.hashSync(newPlain, bcrypt.genSaltSync(10));
@@ -892,11 +1314,7 @@ class Database {
     const clientSnaps = await db.collection('clients').get();
     const clients = clientSnaps.docs.map(d => d.data() as Client);
 
-    let client = clients.find(c => {
-      const matchEmail = cleanEmail && c.email.trim().toLowerCase() === cleanEmail;
-      const matchPhone = cleanPhone && c.phone.replace(/[^0-9]/g, '') === cleanPhone;
-      return matchEmail || matchPhone;
-    });
+    const client = resolveClientIdentityMatch(clientSnaps.docs, cleanEmail, cleanPhone)?.data() as Client | undefined;
 
     if (!client) {
       const newClient: Client = {
@@ -936,6 +1354,65 @@ class Database {
   }
 
   public async createInquiry(form: InquiryFormData): Promise<Inquiry> {
+    if (isStrictStorageMode()) {
+      const now = new Date().toISOString();
+      const reference = generateReference('NS');
+      const inquiryId = `inq_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+      return this.runProductionTransaction(async (transaction, firestore) => {
+        const clientsSnap = await transaction.get(firestore.collection('clients'));
+        const cleanEmail = (form.email || '').trim().toLowerCase();
+        const cleanPhone = (form.phoneOrWhatsapp || '').replace(/[^0-9]/g, '');
+        const existingDoc = resolveClientIdentityMatch(clientsSnap.docs, cleanEmail, cleanPhone);
+        const clientRef = existingDoc
+          ? existingDoc.ref
+          : firestore.collection('clients').doc(`cli_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`);
+        const existingClient = existingDoc ? existingDoc.data() as Client : null;
+        const client: Client = {
+          ...(existingClient || {
+            id: clientRef.id,
+            name: form.fullName.trim(),
+            email: (form.email || '').trim(),
+            phone: (form.phoneOrWhatsapp || '').trim(),
+            whatsapp: (form.phoneOrWhatsapp || '').trim(),
+            notes: '',
+            inquiriesCount: 0,
+            bookingsCount: 0,
+            completedShootsCount: 0,
+            totalRevenue: 0,
+            createdAt: now
+          }),
+          email: existingClient?.email || (form.email || '').trim(),
+          phone: existingClient?.phone || (form.phoneOrWhatsapp || '').trim(),
+          whatsapp: existingClient?.whatsapp || (form.phoneOrWhatsapp || '').trim(),
+          inquiriesCount: (existingClient?.inquiriesCount || 0) + 1,
+          updatedAt: now
+        };
+        const inquiry: Inquiry = {
+          id: inquiryId,
+          reference,
+          clientName: form.fullName.trim(),
+          email: (form.email || '').trim(),
+          phone: (form.phoneOrWhatsapp || '').trim(),
+          shootType: form.shootType || 'Editorial & Fashion',
+          preferredDate: form.preferredDate || '',
+          location: form.location || '',
+          budgetRange: form.budgetRange || 'Custom Scoping',
+          message: form.message || '',
+          submittedAt: now,
+          status: 'New',
+          notes: '',
+          clientId: client.id
+        };
+        const audit = this.buildAuditLog(
+          'New Inquiry Received', 'visitor', 'inquiry', inquiry.id,
+          'Inquiry ref: ' + reference + ' from ' + form.fullName
+        );
+        transaction.set(clientRef, sanitizeForFirestore(client));
+        transaction.set(firestore.collection('inquiries').doc(inquiry.id), sanitizeForFirestore(inquiry));
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+        return inquiry;
+      });
+    }
     const db = this.getDB();
     const client = await this.findOrCreateClient(form.fullName, form.email, form.phoneOrWhatsapp);
     const newCount = (client.inquiriesCount || 0) + 1;
@@ -992,19 +1469,62 @@ class Database {
   }
 
   public async updateInquiry(id: string, updates: Partial<Inquiry>, adminUsername: string): Promise<Inquiry | null> {
+    if (isStrictStorageMode()) {
+      return this.runProductionTransaction(async (transaction, firestore) => {
+        const ref = firestore.collection('inquiries').doc(id);
+        const snap = await transaction.get(ref);
+        if (!snap.exists) return null;
+        const inquiry = snap.data() as Inquiry;
+        const allowedStatuses: InquiryStatus[] = ['New', 'Contacted', 'Quoted', 'Confirmed', 'Completed', 'Cancelled', 'Archived'];
+        const inquiryUpdates: Partial<Pick<Inquiry, 'status' | 'notes'>> = {};
+        if (updates.status !== undefined) {
+          if (!allowedStatuses.includes(updates.status)) {
+            const error: any = new Error('Invalid inquiry status.');
+            error.code = 'INVALID_FINANCIAL_VALUE';
+            throw error;
+          }
+          inquiryUpdates.status = updates.status;
+        }
+        if (updates.notes !== undefined) inquiryUpdates.notes = String(updates.notes).trim();
+        const sanitized = sanitizeForFirestore(inquiryUpdates);
+        const updated = { ...inquiry, ...inquiryUpdates };
+        const statusChanged = Boolean(inquiryUpdates.status && inquiryUpdates.status !== inquiry.status);
+        const audit = this.buildAuditLog(
+          statusChanged ? 'Inquiry Status Changed' : 'Inquiry Updated',
+          adminUsername,
+          'inquiry',
+          id,
+          statusChanged
+            ? `Status updated from ${inquiry.status} to ${updates.status}`
+            : 'Inquiry details/notes updated'
+        );
+        transaction.update(ref, sanitized);
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+        return updated;
+      });
+    }
     const db = this.getDB();
     const ref = db.collection('inquiries').doc(id);
     const snap = await ref.get();
     if (!snap.exists) return null;
 
     const inq = snap.data() as Inquiry;
-    const oldStatus = inq.status;
-    const sanitized = sanitizeForFirestore(updates);
-    await ref.update(sanitized);
+    const allowedStatuses: InquiryStatus[] = ['New', 'Contacted', 'Quoted', 'Confirmed', 'Completed', 'Cancelled', 'Archived'];
+    const inquiryUpdates: Partial<Pick<Inquiry, 'status' | 'notes'>> = {};
+    if (updates.status !== undefined) {
+      if (!allowedStatuses.includes(updates.status)) {
+        const error: any = new Error('Invalid inquiry status.');
+        error.code = 'INVALID_FINANCIAL_VALUE';
+        throw error;
+      }
+      inquiryUpdates.status = updates.status;
+    }
+    if (updates.notes !== undefined) inquiryUpdates.notes = String(updates.notes).trim();
+    await ref.update(sanitizeForFirestore(inquiryUpdates));
 
-    const updated = { ...inq, ...updates };
-    if (updates.status && updates.status !== oldStatus) {
-      await this.addAuditLog('Inquiry Status Changed', adminUsername, 'inquiry', id, `Status updated from ${oldStatus} to ${updates.status}`);
+    const updated = { ...inq, ...inquiryUpdates };
+    if (inquiryUpdates.status && inquiryUpdates.status !== inq.status) {
+      await this.addAuditLog('Inquiry Status Changed', adminUsername, 'inquiry', id, `Status updated from ${inq.status} to ${inquiryUpdates.status}`);
     } else {
       await this.addAuditLog('Inquiry Updated', adminUsername, 'inquiry', id, 'Inquiry details/notes updated');
     }
@@ -1013,13 +1533,82 @@ class Database {
   }
 
   public async deleteInquiry(id: string, adminUsername: string): Promise<boolean> {
+    if (isStrictStorageMode()) {
+      return this.runProductionTransaction(async (transaction, firestore) => {
+        const ref = firestore.collection('inquiries').doc(id);
+        const snap = await transaction.get(ref);
+        if (!snap.exists) return false;
+        const inquiry = snap.data() as Inquiry;
+        const linked = await transaction.get(firestore.collection('bookings').where('inquiryId', '==', id).limit(1));
+        if (inquiry.convertedBookingId || !linked.empty) {
+          const error: any = new Error('A converted inquiry is linked to booking history and cannot be deleted.');
+          error.code = 'FINANCIAL_RECORD_LOCKED';
+          throw error;
+        }
+        let clientRef: any = null;
+        let clientSnap: any = null;
+        if (inquiry.clientId) {
+          clientRef = firestore.collection('clients').doc(inquiry.clientId);
+          clientSnap = await transaction.get(clientRef);
+          if (!clientSnap.exists) {
+            const error: any = new Error('Associated client record is missing; inquiry deletion was not committed.');
+            error.code = 'RECORD_NOT_FOUND';
+            throw error;
+          }
+        }
+        const audit = this.buildAuditLog(
+          'Inquiry Deleted', adminUsername, 'inquiry', id,
+          'Deleted inquiry ref ' + inquiry.reference
+        );
+        transaction.delete(ref);
+        if (clientRef && clientSnap) {
+          const client = clientSnap.data() as Client;
+          transaction.update(clientRef, {
+            inquiriesCount: Math.max(0, (client.inquiriesCount || 0) - 1),
+            updatedAt: new Date().toISOString()
+          });
+        }
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+        return true;
+      });
+    }
     const db = this.getDB();
     const ref = db.collection('inquiries').doc(id);
     const snap = await ref.get();
     if (!snap.exists) return false;
 
     const inq = snap.data() as Inquiry;
+    // The non-strict local-store adapter intentionally exposes only basic
+    // collection reads, not Firestore's query-builder API. Keep this preview
+    // path compatible while strict production mode uses the indexed query above.
+    const linkedBookings = await db.collection('bookings').get();
+    const hasLinkedBooking = linkedBookings.docs.some((doc: any) =>
+      (doc.data() as Booking).inquiryId === id
+    );
+    if (inq.convertedBookingId || hasLinkedBooking) {
+      const error: any = new Error('A converted inquiry is linked to booking history and cannot be deleted.');
+      error.code = 'FINANCIAL_RECORD_LOCKED';
+      throw error;
+    }
+    let clientRef: any = null;
+    let clientSnap: any = null;
+    if (inq.clientId) {
+      clientRef = db.collection('clients').doc(inq.clientId);
+      clientSnap = await clientRef.get();
+      if (!clientSnap.exists) {
+        const error: any = new Error('Associated client record is missing; inquiry deletion was not committed.');
+        error.code = 'RECORD_NOT_FOUND';
+        throw error;
+      }
+    }
     await ref.delete();
+    if (clientRef && clientSnap) {
+      const client = clientSnap.data() as Client;
+      await clientRef.update({
+        inquiriesCount: Math.max(0, (client.inquiriesCount || 0) - 1),
+        updatedAt: new Date().toISOString()
+      });
+    }
     await this.addAuditLog('Inquiry Deleted', adminUsername, 'inquiry', id, `Deleted inquiry ref ${inq.reference}`);
     return true;
   }
@@ -1027,66 +1616,188 @@ class Database {
   // ==================== BOOKINGS ====================
   public async createBooking(data: Partial<Booking>, adminUsername: string): Promise<Booking> {
     const db = this.getDB();
-    const client = await this.findOrCreateClient(
-      data.clientName || 'Client',
-      data.clientEmail || '',
-      data.clientPhone || ''
-    );
-
     const bookingRef = generateReference('NS');
-    const quote = Math.max(0, Math.round(Number(data.quoteAmount || 0) * 100) / 100);
-    const deposit = Math.max(0, Math.round(Number(data.depositAmount || 0) * 100) / 100);
-    const additional = Math.max(0, Math.round(Number(data.additionalPayment || 0) * 100) / 100);
-    const finalP = Math.max(0, Math.round(Number(data.finalPayment || 0) * 100) / 100);
-    const refund = Math.max(0, Math.round(Number(data.refundAmount || 0) * 100) / 100);
-    const totalPaid = Math.max(0, (deposit + additional + finalP) - refund);
-
-    let paymentStatus: PaymentStatus = 'Not Set';
-    if (quote > 0) {
-      if (refund > 0 && totalPaid === 0) paymentStatus = 'Refunded';
-      else if (totalPaid >= quote) paymentStatus = 'Paid';
-      else if (totalPaid > 0) paymentStatus = totalPaid === deposit ? 'Deposit Paid' : 'Partially Paid';
-      else paymentStatus = 'Unpaid';
+    const quote = roundNonNegativeMoney(data.quoteAmount, 'Quote amount');
+    const deposit = roundNonNegativeMoney(data.depositAmount, 'Deposit amount');
+    const additional = roundNonNegativeMoney(data.additionalPayment, 'Additional payment');
+    const finalP = roundNonNegativeMoney(data.finalPayment, 'Final payment');
+    const refund = roundNonNegativeMoney(data.refundAmount, 'Refund amount');
+    const collected = Math.round((deposit + additional + finalP + Number.EPSILON) * 100) / 100;
+    if (refund > collected) {
+      const error: any = new Error('Refund amount cannot exceed the total amount collected.');
+      error.code = 'INVALID_FINANCIAL_VALUE';
+      throw error;
     }
+    const totalPaid = Math.max(0, Math.round((collected - refund + Number.EPSILON) * 100) / 100);
+    const paymentStatus: PaymentStatus = derivePaymentStatus(quote, collected, refund, deposit);
+    const allowedBookingStatuses: BookingStatus[] = ['Inquiry', 'Quoted', 'Awaiting Deposit', 'Confirmed', 'In Progress', 'Completed', 'Cancelled'];
+    if (data.bookingStatus && !allowedBookingStatuses.includes(data.bookingStatus)) {
+      const error: any = new Error('Invalid booking status.');
+      error.code = 'INVALID_FINANCIAL_VALUE';
+      throw error;
+    }
+    const bookingStatus: BookingStatus = data.bookingStatus || 'Confirmed';
+    const bookingDate = data.date || new Date().toISOString().split('T')[0];
+    if (!isValidDateOnly(bookingDate)) {
+      const error: any = new Error('Booking date must be a valid YYYY-MM-DD date.');
+      error.code = 'INVALID_FINANCIAL_VALUE';
+      throw error;
+    }
+    const originalAmount = data.originalAmount !== undefined && data.originalAmount !== null
+      ? roundNonNegativeMoney(data.originalAmount, 'Original amount') : undefined;
+    const exchangeRate = normalizeExchangeRate(data.exchangeRate);
+    const now = new Date().toISOString();
+    const bookingId = `bk_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
 
-    const booking: Booking = {
-      id: `bk_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+    const bookingBase: Omit<Booking, 'clientId' | 'clientName' | 'clientEmail' | 'clientPhone'> = {
+      id: bookingId,
       bookingReference: bookingRef,
-      clientId: client.id,
-      clientName: (data.clientName || client.name).trim(),
-      clientEmail: (data.clientEmail || client.email).trim(),
-      clientPhone: (data.clientPhone || client.phone).trim(),
       serviceId: data.serviceId || '',
       serviceTitle: data.serviceTitle || 'Editorial Shoot',
-      date: data.date || new Date().toISOString().split('T')[0],
+      date: bookingDate,
       time: data.time || '10:00 AM',
       location: data.location || 'Studio',
       quoteAmount: quote,
-      originalAmount: data.originalAmount !== undefined ? Number(data.originalAmount) : (data.originalCurrency && data.originalCurrency !== 'GHS' ? Number(data.originalAmount) : undefined),
+      originalAmount,
       originalCurrency: data.originalCurrency ? String(data.originalCurrency).toUpperCase() : undefined,
-      exchangeRate: data.exchangeRate !== undefined ? Number(data.exchangeRate) : undefined,
+      exchangeRate,
       rateType: data.rateType || (data.exchangeRate ? 'live' : undefined),
-      convertedAt: data.convertedAt || (data.originalCurrency && data.originalCurrency !== 'GHS' ? new Date().toISOString() : undefined),
+      convertedAt: data.convertedAt || (data.originalCurrency && data.originalCurrency !== 'GHS' ? now : undefined),
       depositAmount: deposit,
       additionalPayment: additional,
       finalPayment: finalP,
       refundAmount: refund,
       totalPaid,
       flaggedOverpayment: quote > 0 && totalPaid > quote,
-      paymentStatus: data.paymentStatus || paymentStatus,
-      bookingStatus: data.bookingStatus || 'Confirmed',
+      paymentStatus,
+      bookingStatus,
       notes: data.notes || '',
       inquiryId: data.inquiryId || null,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString()
+      createdAt: now,
+      updatedAt: now
+    };
+
+    if (isStrictStorageMode() || data.inquiryId) {
+      return this.runProductionTransaction(async (transaction, firestore) => {
+        // Validate and read every related record before making any writes. In
+        // particular, client creation must share this transaction so a failed
+        // booking cannot leave an orphan client record behind.
+        let inquiryRef: any = null;
+        let inquirySnap: any = null;
+        let sourceInquiry: Inquiry | null = null;
+        if (data.inquiryId) {
+          inquiryRef = firestore.collection('inquiries').doc(data.inquiryId);
+          inquirySnap = await transaction.get(inquiryRef);
+          if (!inquirySnap.exists) {
+            const error: any = new Error('Source inquiry no longer exists; booking was not committed.');
+            error.code = 'RECORD_NOT_FOUND';
+            throw error;
+          }
+          sourceInquiry = inquirySnap.data() as Inquiry;
+          const existingConversions = await transaction.get(
+            firestore.collection('bookings').where('inquiryId', '==', data.inquiryId)
+          );
+          if (sourceInquiry.convertedBookingId || !existingConversions.empty) {
+            const error: any = new Error('This inquiry has already been converted into a booking.');
+            error.code = 'DUPLICATE_CONVERSION';
+            throw error;
+          }
+        }
+
+        const clientsSnap = await transaction.get(firestore.collection('clients'));
+        const cleanEmail = (data.clientEmail || sourceInquiry?.email || '').trim().toLowerCase();
+        const cleanPhone = (data.clientPhone || sourceInquiry?.phone || '').replace(/[^0-9]/g, '');
+        const identityMatch = resolveClientIdentityMatch(clientsSnap.docs, cleanEmail, cleanPhone);
+        const linkedInquiryClient = sourceInquiry?.clientId
+          ? clientsSnap.docs.find((doc: any) => doc.id === sourceInquiry!.clientId) || null
+          : null;
+        if (sourceInquiry?.clientId && !linkedInquiryClient) {
+          const error: any = new Error('The source inquiry references a client record that no longer exists. Review the inquiry before converting it.');
+          error.code = 'RECORD_NOT_FOUND';
+          throw error;
+        }
+        if (linkedInquiryClient && identityMatch && linkedInquiryClient.id !== identityMatch.id) {
+          const error: any = new Error('The source inquiry and supplied contact details resolve to different clients. Review the records before converting; no records were merged or changed.');
+          error.code = 'CLIENT_IDENTITY_CONFLICT';
+          throw error;
+        }
+        const clientDoc = linkedInquiryClient || identityMatch;
+
+        const clientRef = clientDoc
+          ? clientDoc.ref
+          : firestore.collection('clients').doc(`cli_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`);
+        const existingClient = clientDoc ? clientDoc.data() as Client : null;
+        const client: Client = existingClient || {
+          id: clientRef.id,
+          name: (data.clientName || sourceInquiry?.clientName || 'Client').trim(),
+          email: (data.clientEmail || sourceInquiry?.email || '').trim(),
+          phone: (data.clientPhone || sourceInquiry?.phone || '').trim(),
+          whatsapp: (data.clientPhone || sourceInquiry?.phone || '').trim(),
+          notes: '',
+          inquiriesCount: 0,
+          bookingsCount: 0,
+          completedShootsCount: 0,
+          totalRevenue: 0,
+          createdAt: now,
+          updatedAt: now
+        };
+
+        const clientEmail = client.email || (data.clientEmail || sourceInquiry?.email || '').trim();
+        const clientPhone = client.phone || (data.clientPhone || sourceInquiry?.phone || '').trim();
+        const booking: Booking = {
+          ...bookingBase,
+          clientId: client.id,
+          clientName: (data.clientName || sourceInquiry?.clientName || client.name).trim(),
+          clientEmail: (data.clientEmail || sourceInquiry?.email || clientEmail).trim(),
+          clientPhone: (data.clientPhone || sourceInquiry?.phone || clientPhone).trim()
+        };
+
+        const completedCount = (client.completedShootsCount || 0) + (booking.bookingStatus === 'Completed' ? 1 : 0);
+        const updatedClient: Client = {
+          ...client,
+          email: clientEmail,
+          phone: clientPhone,
+          whatsapp: client.whatsapp || clientPhone,
+          bookingsCount: (client.bookingsCount || 0) + 1,
+          completedShootsCount: completedCount,
+          totalRevenue: Math.round(((client.totalRevenue || 0) + totalPaid + Number.EPSILON) * 100) / 100,
+          updatedAt: now
+        };
+        const audit = this.buildAuditLog(
+          'Booking Created', adminUsername, 'booking', booking.id,
+          'Created booking ' + bookingRef + ' for ' + booking.clientName
+        );
+
+        transaction.set(clientRef, sanitizeForFirestore(updatedClient));
+        transaction.set(firestore.collection('bookings').doc(booking.id), sanitizeForFirestore(booking));
+        if (inquiryRef) {
+          transaction.update(inquiryRef, {
+            status: 'Confirmed',
+            convertedBookingId: booking.id
+          });
+        }
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+        return booking;
+      });
+    }
+
+    const client = await this.findOrCreateClient(
+      data.clientName || 'Client',
+      data.clientEmail || '',
+      data.clientPhone || ''
+    );
+    const booking: Booking = {
+      ...bookingBase,
+      clientId: client.id,
+      clientName: (data.clientName || client.name).trim(),
+      clientEmail: (data.clientEmail || client.email).trim(),
+      clientPhone: (data.clientPhone || client.phone).trim()
     };
 
     await db.collection('bookings').doc(booking.id).set(sanitizeForFirestore(booking));
-
     const newBookingsCount = (client.bookingsCount || 0) + 1;
     const newCompletedCount = booking.bookingStatus === 'Completed' ? (client.completedShootsCount || 0) + 1 : (client.completedShootsCount || 0);
     const newTotalRevenue = (client.totalRevenue || 0) + totalPaid;
-
     await db.collection('clients').doc(client.id).update({
       bookingsCount: newBookingsCount,
       completedShootsCount: newCompletedCount,
@@ -1134,6 +1845,96 @@ class Database {
   }
 
   public async updateBooking(id: string, updates: Partial<Booking>, adminUsername: string): Promise<Booking | null> {
+    const editableUpdates: Partial<Booking> = {};
+    const editableFields: Array<keyof Booking> = [
+      'serviceId', 'serviceTitle', 'date', 'time', 'location',
+      'quoteAmount', 'originalAmount', 'originalCurrency', 'exchangeRate',
+      'rateType', 'convertedAt', 'depositAmount', 'additionalPayment',
+      'finalPayment', 'refundAmount', 'bookingStatus', 'notes'
+    ];
+    for (const field of editableFields) {
+      if (Object.prototype.hasOwnProperty.call(updates, field)) {
+        (editableUpdates as any)[field] = (updates as any)[field];
+      }
+    }
+
+    if (isStrictStorageMode()) {
+      return this.runProductionTransaction(async (transaction, firestore) => {
+        const bookingRef = firestore.collection('bookings').doc(id);
+        const bookingSnap = await transaction.get(bookingRef);
+        if (!bookingSnap.exists) return null;
+        const booking = bookingSnap.data() as Booking;
+        const merged: Booking = {
+          ...booking, ...editableUpdates,
+          id: booking.id, bookingReference: booking.bookingReference,
+          clientId: booking.clientId, createdAt: booking.createdAt
+        };
+        const allowedBookingStatuses: BookingStatus[] = ['Inquiry', 'Quoted', 'Awaiting Deposit', 'Confirmed', 'In Progress', 'Completed', 'Cancelled'];
+        if (!isValidDateOnly(merged.date)) {
+          const error: any = new Error('Booking date must be a valid YYYY-MM-DD date.');
+          error.code = 'INVALID_FINANCIAL_VALUE';
+          throw error;
+        }
+        if (!allowedBookingStatuses.includes(merged.bookingStatus)) {
+          const error: any = new Error('Invalid booking status.');
+          error.code = 'INVALID_FINANCIAL_VALUE';
+          throw error;
+        }
+        if (merged.originalAmount !== undefined && merged.originalAmount !== null) {
+          merged.originalAmount = roundNonNegativeMoney(merged.originalAmount, 'Original amount');
+        }
+        merged.exchangeRate = normalizeExchangeRate(merged.exchangeRate);
+        assertNoFinancialHistoryRegression(booking, merged);
+        const quote = roundNonNegativeMoney(merged.quoteAmount, 'Quote amount');
+        const deposit = roundNonNegativeMoney(merged.depositAmount, 'Deposit amount');
+        const additional = roundNonNegativeMoney(merged.additionalPayment, 'Additional payment');
+        const finalP = roundNonNegativeMoney(merged.finalPayment, 'Final payment');
+        const refund = roundNonNegativeMoney(merged.refundAmount, 'Refund amount');
+        const collected = Math.round((deposit + additional + finalP + Number.EPSILON) * 100) / 100;
+        if (refund > collected) {
+          const error: any = new Error('Refund amount cannot exceed the total amount collected.');
+          error.code = 'INVALID_FINANCIAL_VALUE';
+          throw error;
+        }
+        const totalPaid = Math.max(0, Math.round((collected - refund + Number.EPSILON) * 100) / 100);
+        merged.quoteAmount = quote;
+        merged.depositAmount = deposit;
+        merged.additionalPayment = additional;
+        merged.finalPayment = finalP;
+        merged.refundAmount = refund;
+        merged.totalPaid = totalPaid;
+        merged.flaggedOverpayment = quote > 0 && totalPaid > quote;
+        merged.paymentStatus = derivePaymentStatus(quote, collected, refund, deposit);
+        merged.updatedAt = new Date().toISOString();
+
+        let clientRef: any = null;
+        let clientSnap: any = null;
+        if (booking.clientId) {
+          clientRef = firestore.collection('clients').doc(booking.clientId);
+          clientSnap = await transaction.get(clientRef);
+          if (!clientSnap.exists) {
+            const error: any = new Error('Associated client record is missing; booking update was not committed.');
+            error.code = 'RECORD_NOT_FOUND';
+            throw error;
+          }
+        }
+        const audit = this.buildAuditLog('Booking Updated', adminUsername, 'booking', booking.id, 'Updated booking ' + booking.bookingReference);
+        transaction.set(bookingRef, sanitizeForFirestore(merged));
+        if (clientRef && clientSnap) {
+          const client = clientSnap.data() as Client;
+          const completedDelta = (booking.bookingStatus !== 'Completed' && merged.bookingStatus === 'Completed') ? 1
+            : (booking.bookingStatus === 'Completed' && merged.bookingStatus !== 'Completed') ? -1 : 0;
+          transaction.update(clientRef, {
+            totalRevenue: Math.max(0, Math.round(((client.totalRevenue || 0) + (totalPaid - Number(booking.totalPaid || 0)) + Number.EPSILON) * 100) / 100),
+            completedShootsCount: Math.max(0, (client.completedShootsCount || 0) + completedDelta),
+            updatedAt: merged.updatedAt
+          });
+        }
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+        return merged;
+      });
+    }
+
     const db = this.getDB();
     const ref = db.collection('bookings').doc(id);
     const snap = await ref.get();
@@ -1141,17 +1942,46 @@ class Database {
 
     const booking = snap.data() as Booking;
     const oldStatus = booking.bookingStatus;
-    const oldPaid = Number(booking.totalPaid || 0);
+    const oldPaid = Number.isFinite(Number(booking.totalPaid)) ? Number(booking.totalPaid) : 0;
 
-    const merged = { ...booking, ...updates };
+    const merged = {
+      ...booking,
+      ...editableUpdates,
+      id: booking.id,
+      bookingReference: booking.bookingReference,
+      clientId: booking.clientId,
+      createdAt: booking.createdAt
+    };
+    const allowedBookingStatuses: BookingStatus[] = ['Inquiry', 'Quoted', 'Awaiting Deposit', 'Confirmed', 'In Progress', 'Completed', 'Cancelled'];
+    if (!isValidDateOnly(merged.date)) {
+      const error: any = new Error('Booking date must be a valid YYYY-MM-DD date.');
+      error.code = 'INVALID_FINANCIAL_VALUE';
+      throw error;
+    }
+    if (!allowedBookingStatuses.includes(merged.bookingStatus)) {
+      const error: any = new Error('Invalid booking status.');
+      error.code = 'INVALID_FINANCIAL_VALUE';
+      throw error;
+    }
+    if (merged.originalAmount !== undefined && merged.originalAmount !== null) {
+      merged.originalAmount = roundNonNegativeMoney(merged.originalAmount, 'Original amount');
+    }
+    merged.exchangeRate = normalizeExchangeRate(merged.exchangeRate);
 
     // Recalculate financial breakdown
-    const quote = Math.max(0, Math.round(Number(merged.quoteAmount || 0) * 100) / 100);
-    const deposit = Math.max(0, Math.round(Number(merged.depositAmount || 0) * 100) / 100);
-    const additional = Math.max(0, Math.round(Number(merged.additionalPayment || 0) * 100) / 100);
-    const finalP = Math.max(0, Math.round(Number(merged.finalPayment || 0) * 100) / 100);
-    const refund = Math.max(0, Math.round(Number(merged.refundAmount || 0) * 100) / 100);
-    const totalPaid = Math.max(0, (deposit + additional + finalP) - refund);
+    assertNoFinancialHistoryRegression(booking, merged);
+    const quote = roundNonNegativeMoney(merged.quoteAmount, 'Quote amount');
+    const deposit = roundNonNegativeMoney(merged.depositAmount, 'Deposit amount');
+    const additional = roundNonNegativeMoney(merged.additionalPayment, 'Additional payment');
+    const finalP = roundNonNegativeMoney(merged.finalPayment, 'Final payment');
+    const refund = roundNonNegativeMoney(merged.refundAmount, 'Refund amount');
+    const collected = Math.round((deposit + additional + finalP + Number.EPSILON) * 100) / 100;
+    if (refund > collected) {
+      const error: any = new Error('Refund amount cannot exceed the total amount collected.');
+      error.code = 'INVALID_FINANCIAL_VALUE';
+      throw error;
+    }
+    const totalPaid = Math.max(0, Math.round((collected - refund + Number.EPSILON) * 100) / 100);
 
     merged.quoteAmount = quote;
     merged.depositAmount = deposit;
@@ -1161,22 +1991,26 @@ class Database {
     merged.totalPaid = totalPaid;
     merged.flaggedOverpayment = quote > 0 && totalPaid > quote;
 
-    if (!updates.paymentStatus && quote > 0) {
-      if (refund > 0 && totalPaid === 0) merged.paymentStatus = 'Refunded';
-      else if (totalPaid >= quote) merged.paymentStatus = 'Paid';
-      else if (totalPaid > 0) merged.paymentStatus = totalPaid === deposit ? 'Deposit Paid' : 'Partially Paid';
-      else merged.paymentStatus = 'Unpaid';
-    }
+    merged.paymentStatus = derivePaymentStatus(quote, collected, refund, deposit);
 
     merged.updatedAt = new Date().toISOString();
+
+    let clientRef: any = null;
+    let clientSnap: any = null;
+    if (booking.clientId) {
+      clientRef = db.collection('clients').doc(booking.clientId);
+      clientSnap = await clientRef.get();
+      if (!clientSnap.exists) {
+        const error: any = new Error('Associated client record is missing; booking update was not committed.');
+        error.code = 'RECORD_NOT_FOUND';
+        throw error;
+      }
+    }
 
     await ref.set(sanitizeForFirestore(merged));
 
     // Recalculate client completed stats and total revenue
-    if (booking.clientId) {
-      const clientRef = db.collection('clients').doc(booking.clientId);
-      const clientSnap = await clientRef.get();
-      if (clientSnap.exists) {
+    if (clientRef && clientSnap) {
         const client = clientSnap.data() as Client;
         let completedShootsCount = client.completedShootsCount || 0;
         if (oldStatus !== 'Completed' && merged.bookingStatus === 'Completed') {
@@ -1191,7 +2025,6 @@ class Database {
           completedShootsCount,
           updatedAt: new Date().toISOString()
         });
-      }
     }
 
     await this.addAuditLog('Booking Updated', adminUsername, 'booking', booking.id, `Updated booking ${booking.bookingReference}`);
@@ -1199,37 +2032,147 @@ class Database {
   }
 
   public async deleteBooking(id: string, adminUsername: string): Promise<boolean> {
+    if (isStrictStorageMode()) {
+      return this.runProductionTransaction(async (transaction, firestore) => {
+        const bookingRef = firestore.collection('bookings').doc(id);
+        const bookingSnap = await transaction.get(bookingRef);
+        if (!bookingSnap.exists) return false;
+        const booking = bookingSnap.data() as Booking;
+        const financialHistory = [
+          booking.quoteAmount, booking.originalAmount, booking.depositAmount,
+          booking.additionalPayment, booking.finalPayment, booking.refundAmount,
+          booking.totalPaid
+        ].some((value) => {
+          if (value === undefined || value === null) return false;
+          const amount = Number(value);
+          return !Number.isFinite(amount) || amount !== 0;
+        }) || ['Deposit Paid', 'Partially Paid', 'Paid', 'Refunded'].includes(booking.paymentStatus);
+
+        if (financialHistory) {
+          const error: any = new Error('This booking has a quote or payment history and cannot be deleted. Cancel or update it instead so the financial ledger remains intact.');
+          error.code = 'FINANCIAL_RECORD_LOCKED';
+          throw error;
+        }
+
+        if (!booking.clientId) {
+          const error: any = new Error('This legacy booking has no stable client link. Review and explicitly resolve its client association before deleting it; no records were changed.');
+          error.code = 'CLIENT_LINK_REVIEW_REQUIRED';
+          throw error;
+        }
+        let clientRef: any = null;
+        let clientSnap: any = null;
+        let remainingBookings: Booking[] = [];
+        if (booking.clientId) {
+          clientRef = firestore.collection('clients').doc(booking.clientId);
+          clientSnap = await transaction.get(clientRef);
+          if (!clientSnap.exists) {
+            const error: any = new Error('Associated client record is missing; booking deletion was not committed.');
+            error.code = 'RECORD_NOT_FOUND';
+            throw error;
+          }
+          const allBookings = await transaction.get(firestore.collection('bookings'));
+          const client = clientSnap.data() as Client;
+          const clientEmail = (client.email || '').trim().toLowerCase();
+          const clientPhone = (client.phone || '').replace(/[^0-9]/g, '');
+          const legacyCandidates = allBookings.docs
+            .filter((doc: any) => doc.id !== id)
+            .map((doc: any) => doc.data() as Booking)
+            .filter((item: Booking) => !item.clientId && (
+              (clientEmail && (item.clientEmail || '').trim().toLowerCase() === clientEmail) ||
+              (clientPhone && (item.clientPhone || '').replace(/[^0-9]/g, '') === clientPhone)
+            ));
+          if (legacyCandidates.length > 0) {
+            const error: any = new Error('Other legacy bookings may belong to this client but have no stable client link. Review those records before deleting or recalculating client totals; no records were changed.');
+            error.code = 'CLIENT_LINK_REVIEW_REQUIRED';
+            throw error;
+          }
+          remainingBookings = allBookings.docs
+            .filter((doc: any) => doc.id !== id)
+            .map((doc: any) => doc.data() as Booking)
+            .filter((item: Booking) => item.clientId === client.id);
+        }
+
+        const audit = this.buildAuditLog('Booking Deleted', adminUsername, 'booking', id, 'Deleted booking ' + booking.bookingReference);
+        transaction.delete(bookingRef);
+        if (clientRef && clientSnap) {
+          transaction.update(clientRef, {
+            bookingsCount: remainingBookings.length,
+            completedShootsCount: remainingBookings.filter(item => item.bookingStatus === 'Completed').length,
+            totalRevenue: Math.round((remainingBookings.reduce((sum, item) => sum + Number(item.totalPaid || 0), 0) + Number.EPSILON) * 100) / 100,
+            updatedAt: new Date().toISOString()
+          });
+        }
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+        return true;
+      });
+    }
+
     const db = this.getDB();
     const ref = db.collection('bookings').doc(id);
     const snap = await ref.get();
     if (!snap.exists) return false;
 
     const booking = snap.data() as Booking;
+    const financialHistory = [
+      booking.quoteAmount, booking.originalAmount, booking.depositAmount,
+      booking.additionalPayment, booking.finalPayment, booking.refundAmount,
+      booking.totalPaid
+    ].some((value) => {
+      if (value === undefined || value === null) return false;
+      const amount = Number(value);
+      return !Number.isFinite(amount) || amount !== 0;
+    }) || ['Deposit Paid', 'Partially Paid', 'Paid', 'Refunded'].includes(booking.paymentStatus);
+
+    if (financialHistory) {
+      const error: any = new Error('This booking has a quote or payment history and cannot be deleted. Cancel or update it instead so the financial ledger remains intact.');
+      error.code = 'FINANCIAL_RECORD_LOCKED';
+      throw error;
+    }
+
+    let clientRef: any = null;
+    let clientSnap: any = null;
+    if (!booking.clientId) {
+      const error: any = new Error('This legacy booking has no stable client link. Review and explicitly resolve its client association before deleting it; no records were changed.');
+      error.code = 'CLIENT_LINK_REVIEW_REQUIRED';
+      throw error;
+    }
+    clientRef = db.collection('clients').doc(booking.clientId);
+    clientSnap = await clientRef.get();
+    if (!clientSnap.exists) {
+      const error: any = new Error('Associated client record is missing; booking deletion was not committed.');
+      error.code = 'RECORD_NOT_FOUND';
+      throw error;
+    }
+    const client = clientSnap.data() as Client;
+    const allBookingsSnaps = await db.collection('bookings').get();
+    const legacyCandidates = allBookingsSnaps.docs
+      .filter(d => d.id !== id)
+      .map(d => d.data() as Booking)
+      .filter(b => !b.clientId && (
+        ((client.email || '').trim().toLowerCase() && (b.clientEmail || '').trim().toLowerCase() === (client.email || '').trim().toLowerCase()) ||
+        ((client.phone || '').replace(/[^0-9]/g, '') && (b.clientPhone || '').replace(/[^0-9]/g, '') === (client.phone || '').replace(/[^0-9]/g, ''))
+      ));
+    if (legacyCandidates.length > 0) {
+      const error: any = new Error('Other legacy bookings may belong to this client but have no stable client link. Review those records before deleting or recalculating client totals; no records were changed.');
+      error.code = 'CLIENT_LINK_REVIEW_REQUIRED';
+      throw error;
+    }
     await ref.delete();
 
-    // Recalculate associated client statistics accurately from all remaining records
-    if (booking.clientId) {
-      const clientRef = db.collection('clients').doc(booking.clientId);
-      const clientSnap = await clientRef.get();
-      if (clientSnap.exists) {
-        const client = clientSnap.data() as Client;
-        const allBookingsSnaps = await db.collection('bookings').get();
-        const remaining = allBookingsSnaps.docs
-          .map(d => d.data() as Booking)
-          .filter(b => b.clientId === client.id || (client.email && b.clientEmail && b.clientEmail.trim().toLowerCase() === client.email.trim().toLowerCase()));
-
-        const bookingsCount = Math.max(0, remaining.length);
-        const completedShootsCount = Math.max(0, remaining.filter(b => b.bookingStatus === 'Completed').length);
-        const totalRevenue = Math.max(0, remaining.reduce((sum, b) => sum + Number(b.totalPaid || 0), 0));
-
-        await clientRef.update({
-          bookingsCount,
-          completedShootsCount,
-          totalRevenue,
-          updatedAt: new Date().toISOString()
-        });
-      }
-    }
+    // Recalculate only from records with an explicit, stable clientId.
+    const remaining = allBookingsSnaps.docs
+      .filter(d => d.id !== id)
+      .map(d => d.data() as Booking)
+      .filter(b => b.clientId === client.id);
+    const bookingsCount = remaining.length;
+    const completedShootsCount = remaining.filter(b => b.bookingStatus === 'Completed').length;
+    const totalRevenue = Math.round((remaining.reduce((sum, b) => sum + Number(b.totalPaid || 0), 0) + Number.EPSILON) * 100) / 100;
+    await clientRef.update({
+      bookingsCount,
+      completedShootsCount,
+      totalRevenue,
+      updatedAt: new Date().toISOString()
+    });
 
     await this.addAuditLog('Booking Deleted', adminUsername, 'booking', id, `Deleted booking ${booking.bookingReference}`);
     return true;
@@ -1259,8 +2202,6 @@ class Database {
     if (!clientSnap.exists) return null;
 
     const client = clientSnap.data() as Client;
-    const clientEmail = (client.email || '').trim().toLowerCase();
-
     const [inqSnaps, bkSnaps] = await Promise.all([
       db.collection('inquiries').get(),
       db.collection('bookings').get()
@@ -1268,25 +2209,61 @@ class Database {
 
     const inquiries = inqSnaps.docs
       .map(d => d.data() as Inquiry)
-      .filter(i => i.clientId === id || (clientEmail && i.email && i.email.trim().toLowerCase() === clientEmail))
+      .filter(i => i.clientId === id)
       .sort((a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime());
 
     const bookings = bkSnaps.docs
       .map(d => d.data() as Booking)
-      .filter(b => b.clientId === id || (clientEmail && b.clientEmail && b.clientEmail.trim().toLowerCase() === clientEmail))
+      .filter(b => b.clientId === id)
       .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
 
     return { client, inquiries, bookings };
   }
 
   public async updateClient(id: string, updates: Partial<Client>, adminUsername: string): Promise<Client | null> {
+    if (isStrictStorageMode()) {
+      return this.runProductionTransaction(async (transaction, firestore) => {
+        const ref = firestore.collection('clients').doc(id);
+        const snap = await transaction.get(ref);
+        if (!snap.exists) return null;
+        const client = snap.data() as Client;
+        const allClients = await transaction.get(firestore.collection('clients'));
+        const candidate = { ...client, ...updates } as Client;
+        assertClientIdentityAvailable(allClients.docs.filter((doc: any) => doc.id !== id), String(candidate.email || ''), String(candidate.phone || ''));
+        // Client profile edits must not let a request overwrite system-maintained
+        // booking counts or financial aggregates.
+        const profileUpdates: Partial<Pick<Client, 'name' | 'email' | 'phone' | 'whatsapp' | 'notes'>> = {};
+        for (const key of ['name', 'email', 'phone', 'whatsapp', 'notes'] as const) {
+          if (updates[key] !== undefined) {
+            (profileUpdates as any)[key] = typeof updates[key] === 'string' ? updates[key]!.trim() : updates[key];
+          }
+        }
+        const sanitized = sanitizeForFirestore({ ...profileUpdates, updatedAt: new Date().toISOString() });
+        const audit = this.buildAuditLog(
+          'Client Profile Updated', adminUsername, 'client', id,
+          'Updated client profile ' + client.name
+        );
+        transaction.update(ref, sanitized);
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+        return { ...client, ...sanitized };
+      });
+    }
     const db = this.getDB();
     const ref = db.collection('clients').doc(id);
     const snap = await ref.get();
     if (!snap.exists) return null;
 
     const client = snap.data() as Client;
-    const sanitized = sanitizeForFirestore({ ...updates, updatedAt: new Date().toISOString() });
+    const allClients = await db.collection('clients').get();
+    const candidate = { ...client, ...updates } as Client;
+    resolveClientIdentityMatch(allClients.docs.filter((doc: any) => doc.id !== id), String(candidate.email || ''), String(candidate.phone || ''));
+    const profileUpdates: Partial<Pick<Client, 'name' | 'email' | 'phone' | 'whatsapp' | 'notes'>> = {};
+    for (const key of ['name', 'email', 'phone', 'whatsapp', 'notes'] as const) {
+      if (updates[key] !== undefined) {
+        (profileUpdates as any)[key] = typeof updates[key] === 'string' ? updates[key]!.trim() : updates[key];
+      }
+    }
+    const sanitized = sanitizeForFirestore({ ...profileUpdates, updatedAt: new Date().toISOString() });
     await ref.update(sanitized);
 
     const updated = { ...client, ...sanitized };
@@ -1307,8 +2284,26 @@ class Database {
   }
 
   public async addPortfolioItem(item: Partial<PortfolioItem>, adminUsername: string): Promise<PortfolioItem> {
-    const db = this.getDB();
     const id = `photo_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+    if (isStrictStorageMode()) {
+      return this.runProductionTransaction(async (transaction, firestore) => {
+        const snaps = await transaction.get(firestore.collection('portfolio'));
+        const newItem = {
+          id, title: item.title || 'Untitled Exposure', category: item.category || 'editorial',
+          categoryLabel: item.categoryLabel || 'Editorial', image: item.image || '',
+          thumbnail: item.thumbnail || item.image || '', alt: item.alt || item.title || 'Nineties Shots photograph',
+          location: item.location || '', date: item.date || '2026', description: item.description || '',
+          featured: item.featured ?? true, orientation: item.orientation || 'portrait',
+          aspectRatio: item.aspectRatio || '4/5', cameraSettings: item.cameraSettings || {},
+          isHero: false, isPublished: true, order: snaps.size
+        };
+        const audit = this.buildAuditLog('Portfolio Photo Added', adminUsername, 'portfolio', id, 'Added photograph: ' + newItem.title);
+        transaction.set(firestore.collection('portfolio').doc(id), sanitizeForFirestore(newItem));
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+        return newItem;
+      });
+    }
+    const db = this.getDB();
     const snaps = await db.collection('portfolio').get();
 
     const newItem = {
@@ -1341,14 +2336,30 @@ class Database {
     updates: Partial<PortfolioItem & { isPublished?: boolean; isHero?: boolean; order?: number }>,
     adminUsername: string
   ): Promise<PortfolioItem | null> {
+    const portfolioUpdates: Record<string, unknown> = {};
+    for (const key of ['title', 'category', 'categoryLabel', 'image', 'thumbnail', 'alt', 'location', 'date', 'description', 'featured', 'orientation', 'aspectRatio', 'cameraSettings', 'isPublished', 'order'] as const) {
+      if (updates[key] !== undefined) portfolioUpdates[key] = updates[key];
+    }
+    if (isStrictStorageMode()) {
+      return this.runProductionTransaction(async (transaction, firestore) => {
+        const ref = firestore.collection('portfolio').doc(id);
+        const snap = await transaction.get(ref);
+        if (!snap.exists) return null;
+        const item = snap.data() as PortfolioItem;
+        const audit = this.buildAuditLog('Portfolio Photo Updated', adminUsername, 'portfolio', id, 'Updated photograph: ' + item.title);
+        transaction.update(ref, sanitizeForFirestore(portfolioUpdates));
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+        return { ...item, ...portfolioUpdates };
+      });
+    }
     const db = this.getDB();
     const ref = db.collection('portfolio').doc(id);
     const snap = await ref.get();
     if (!snap.exists) return null;
 
     const item = snap.data() as PortfolioItem;
-    await ref.update(sanitizeForFirestore(updates));
-    const updated = { ...item, ...updates };
+    await ref.update(sanitizeForFirestore(portfolioUpdates));
+    const updated = { ...item, ...portfolioUpdates };
 
     await this.addAuditLog('Portfolio Photo Updated', adminUsername, 'portfolio', id, `Updated photograph "${item.title}"`);
 
@@ -1369,6 +2380,50 @@ class Database {
   }
 
   public async deletePortfolioItem(id: string, adminUsername: string): Promise<boolean> {
+    if (isStrictStorageMode()) {
+      const removed = await this.runProductionTransaction(async (transaction, firestore) => {
+        const ref = firestore.collection('portfolio').doc(id);
+        const snap = await transaction.get(ref);
+        if (!snap.exists) return null;
+        const item = snap.data() as PortfolioItem & { isHero?: boolean };
+        let portfolioSnap: any = null;
+        const settingsRef = firestore.collection('settings').doc('global');
+        const settingsSnap = await transaction.get(settingsRef);
+        let currentHeroes: any = null;
+        const isSelectedHero = Boolean(item.isHero || (settingsSnap.exists && settingsSnap.data().heroImage === item.image));
+        if (isSelectedHero) {
+          portfolioSnap = await transaction.get(firestore.collection('portfolio'));
+          currentHeroes = await transaction.get(firestore.collection('portfolio').where('isHero', '==', true));
+          if (currentHeroes.size > 497) throw new Error('Too many existing hero flags to update safely.');
+        }
+        const audit = this.buildAuditLog('Portfolio Photo Deleted', adminUsername, 'portfolio', id, 'Deleted photograph: ' + item.title);
+        transaction.delete(ref);
+        if (isSelectedHero && settingsSnap?.exists) {
+          const fallback = portfolioSnap.docs.find((doc: any) => doc.id !== id && doc.data().image);
+          currentHeroes.docs.forEach((doc: any) => {
+            if (doc.id !== id && (!fallback || doc.id !== fallback.id)) transaction.update(doc.ref, { isHero: false });
+          });
+          if (fallback) {
+            transaction.update(fallback.ref, { isHero: true });
+            transaction.update(settingsSnap.ref, { heroImage: fallback.data().image || '', heroAlt: fallback.data().alt || '' });
+          } else {
+            transaction.update(settingsSnap.ref, { heroImage: '', heroAlt: '' });
+          }
+        }
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+        return item;
+      });
+      if (!removed) return false;
+      if (removed.image) {
+        try {
+          const remaining = await this.getPortfolio();
+          if (!remaining.some(p => p.image === removed.image || p.thumbnail === removed.image)) await deleteStorageImage(removed.image);
+        } catch (err: any) {
+          console.warn('[Storage] Delete cleanup notice:', err.message);
+        }
+      }
+      return true;
+    }
     const db = this.getDB();
     const ref = db.collection('portfolio').doc(id);
     const snap = await ref.get();
@@ -1395,6 +2450,33 @@ class Database {
   }
 
   public async setHeroImage(id: string, adminUsername: string): Promise<boolean> {
+    if (isStrictStorageMode()) {
+      return this.runProductionTransaction(async (transaction, firestore) => {
+        const targetRef = firestore.collection('portfolio').doc(id);
+        const settingsRef = firestore.collection('settings').doc('global');
+        const [targetSnap, currentHeroes, settingsSnap] = await Promise.all([
+          transaction.get(targetRef),
+          transaction.get(firestore.collection('portfolio').where('isHero', '==', true)),
+          transaction.get(settingsRef)
+        ]);
+        if (!targetSnap.exists) return false;
+        if (!settingsSnap.exists) {
+          const error: any = new Error('Settings record does not exist.');
+          error.code = 'RECORD_NOT_FOUND';
+          throw error;
+        }
+        if (currentHeroes.size > 497) throw new Error('Too many existing hero flags to update safely.');
+        const targetItem = targetSnap.data() as PortfolioItem;
+        currentHeroes.docs.forEach((doc: any) => {
+          if (doc.id !== id) transaction.update(doc.ref, { isHero: false });
+        });
+        transaction.update(targetRef, { isHero: true });
+        transaction.update(settingsRef, { heroImage: targetItem.image, heroAlt: targetItem.alt });
+        const audit = this.buildAuditLog('Hero Image Changed', adminUsername, 'settings', id, 'Set homepage hero to: ' + targetItem.title);
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+        return true;
+      });
+    }
     const db = this.getDB();
     const targetRef = db.collection('portfolio').doc(id);
     const targetSnap = await targetRef.get();
@@ -1419,6 +2501,23 @@ class Database {
   }
 
   public async setPhotographerPortrait(url: string, alt: string, adminUsername: string): Promise<boolean> {
+    if (isStrictStorageMode()) {
+      return this.runProductionTransaction(async (transaction, firestore) => {
+        const settingsRef = firestore.collection('settings').doc('global');
+        const settingsSnap = await transaction.get(settingsRef);
+        if (!settingsSnap.exists) {
+          const error: any = new Error('Settings record does not exist.');
+          error.code = 'RECORD_NOT_FOUND';
+          throw error;
+        }
+        const updates: Record<string, string> = { photographerPortrait: url };
+        if (alt) updates.photographerPortraitAlt = alt;
+        const audit = this.buildAuditLog('Photographer Portrait Changed', adminUsername, 'settings', 'portrait', 'Updated About page portrait photograph');
+        transaction.update(settingsRef, updates);
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+        return true;
+      });
+    }
     const db = this.getDB();
     const settingsRef = db.collection('settings').doc('global');
     const updates: Record<string, string> = { photographerPortrait: url };
@@ -1445,11 +2544,8 @@ class Database {
     service: Partial<ServiceItem & { isEnabled?: boolean; quoteRangeText?: string }>,
     adminUsername: string
   ): Promise<ServiceItem> {
-    const db = this.getDB();
     const id = `srv_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
-    const snaps = await db.collection('services').get();
-
-    const newService = {
+    const baseService = {
       id,
       title: service.title || 'New Service',
       category: service.category || 'editorial',
@@ -1459,10 +2555,23 @@ class Database {
       deliverables: service.deliverables || [],
       sampleImage: service.sampleImage || '',
       isEnabled: service.isEnabled ?? true,
-      order: snaps.size,
       quoteRangeText: service.quoteRangeText || 'Custom Scoping'
     };
 
+    if (isStrictStorageMode()) {
+      return this.runProductionTransaction(async (transaction, firestore) => {
+        const services = await transaction.get(firestore.collection('services'));
+        const newService = { ...baseService, order: services.size };
+        const audit = this.buildAuditLog('Service Added', adminUsername, 'service', id, `Added service "${newService.title}"`);
+        transaction.set(firestore.collection('services').doc(id), sanitizeForFirestore(newService));
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+        return newService;
+      });
+    }
+
+    const db = this.getDB();
+    const snaps = await db.collection('services').get();
+    const newService = { ...baseService, order: snaps.size };
     await db.collection('services').doc(id).set(sanitizeForFirestore(newService));
     await this.addAuditLog('Service Added', adminUsername, 'service', id, `Added service "${newService.title}"`);
     return newService;
@@ -1473,25 +2582,53 @@ class Database {
     updates: Partial<ServiceItem & { isEnabled?: boolean; quoteRangeText?: string }>,
     adminUsername: string
   ): Promise<ServiceItem | null> {
+    const serviceUpdates: Record<string, unknown> = {};
+    for (const key of ['title', 'category', 'tagline', 'description', 'highlights', 'deliverables', 'sampleImage', 'isEnabled', 'quoteRangeText', 'order'] as const) {
+      if (updates[key] !== undefined) serviceUpdates[key] = updates[key];
+    }
+    if (isStrictStorageMode()) {
+      return this.runProductionTransaction(async (transaction, firestore) => {
+        const ref = firestore.collection('services').doc(id);
+        const snap = await transaction.get(ref);
+        if (!snap.exists) return null;
+        const serviceRecord = snap.data() as ServiceItem;
+        const updated = { ...serviceRecord, ...serviceUpdates };
+        const audit = this.buildAuditLog('Service Updated', adminUsername, 'service', id, `Updated service "${serviceRecord.title}"`);
+        transaction.update(ref, sanitizeForFirestore(serviceUpdates));
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+        return updated;
+      });
+    }
+
     const db = this.getDB();
     const ref = db.collection('services').doc(id);
     const snap = await ref.get();
     if (!snap.exists) return null;
-
     const srv = snap.data() as ServiceItem;
-    await ref.update(sanitizeForFirestore(updates));
-    const updated = { ...srv, ...updates };
-
+    await ref.update(sanitizeForFirestore(serviceUpdates));
+    const updated = { ...srv, ...serviceUpdates };
     await this.addAuditLog('Service Updated', adminUsername, 'service', id, `Updated service "${srv.title}"`);
     return updated;
   }
 
   public async deleteService(id: string, adminUsername: string): Promise<boolean> {
+    if (isStrictStorageMode()) {
+      return this.runProductionTransaction(async (transaction, firestore) => {
+        const ref = firestore.collection('services').doc(id);
+        const snap = await transaction.get(ref);
+        if (!snap.exists) return false;
+        const serviceRecord = snap.data() as ServiceItem;
+        const audit = this.buildAuditLog('Service Deleted', adminUsername, 'service', id, `Deleted service "${serviceRecord.title}"`);
+        transaction.delete(ref);
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+        return true;
+      });
+    }
+
     const db = this.getDB();
     const ref = db.collection('services').doc(id);
     const snap = await ref.get();
     if (!snap.exists) return false;
-
     const srv = snap.data() as ServiceItem;
     await ref.delete();
     await this.addAuditLog('Service Deleted', adminUsername, 'service', id, `Deleted service "${srv.title}"`);
@@ -1511,9 +2648,29 @@ class Database {
   }
 
   public async updateSettings(updates: Partial<DatabaseSchema['settings']>, adminUsername: string): Promise<DatabaseSchema['settings']> {
+    const settingsUpdates: Record<string, unknown> = {};
+    for (const key of ['brandName', 'tagline', 'phone', 'whatsappNumber', 'whatsappDefaultMessage', 'email', 'location', 'availabilityNotice', 'heroImage', 'heroAlt', 'photographerPortrait', 'photographerPortraitAlt', 'socials'] as const) {
+      if (updates[key] !== undefined) settingsUpdates[key] = updates[key];
+    }
+    if (isStrictStorageMode()) {
+      return this.runProductionTransaction(async (transaction, firestore) => {
+        const ref = firestore.collection('settings').doc('global');
+        const snap = await transaction.get(ref);
+        if (!snap.exists) {
+          const error: any = new Error('Settings record does not exist.');
+          error.code = 'RECORD_NOT_FOUND';
+          throw error;
+        }
+        const audit = this.buildAuditLog('Settings Updated', adminUsername, 'settings', 'global', 'Updated contact, socials, or brand settings');
+        transaction.update(ref, sanitizeForFirestore(settingsUpdates));
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+        return { ...(snap.data() as DatabaseSchema['settings']), ...settingsUpdates };
+      });
+    }
+
     const db = this.getDB();
     const ref = db.collection('settings').doc('global');
-    await ref.update(sanitizeForFirestore(updates));
+    await ref.update(sanitizeForFirestore(settingsUpdates));
     const snap = await ref.get();
     await this.addAuditLog('Settings Updated', adminUsername, 'settings', 'global', 'Updated contact, socials, or brand settings');
     return snap.data() as DatabaseSchema['settings'];
@@ -1532,6 +2689,7 @@ class Database {
       await db.collection('analyticsEvents').doc(id).set(sanitizeForFirestore(item));
     } catch (err) {
       console.error('[DB] Failed to record analytics event:', err);
+      if (isStrictStorageMode()) throw err;
     }
   }
 
@@ -1592,6 +2750,7 @@ class Database {
       await db.collection('auditLogs').doc(id).set(sanitizeForFirestore(log));
     } catch (err) {
       console.error('[DB] Error writing audit log:', err);
+      if (isStrictStorageMode()) throw err;
     }
   }
 
@@ -1625,13 +2784,24 @@ class Database {
 
     let totalRevenue = 0;
     let paidRevenue = 0;
+    let outstandingRevenue = 0;
 
     for (const b of bookings) {
-      totalRevenue += Number(b.quoteAmount || 0);
-      paidRevenue += Number(b.totalPaid || 0);
-    }
+      const paid = Number.isFinite(Number(b.totalPaid)) ? Math.max(0, Number(b.totalPaid)) : 0;
+      paidRevenue += paid;
 
-    const outstandingRevenue = Math.max(0, totalRevenue - paidRevenue);
+      // Cancelled bookings do not create outstanding receivables. Any payment
+      // retained after cancellation remains recognized as collected revenue.
+      if (b.bookingStatus === 'Cancelled') {
+        totalRevenue += paid;
+      } else {
+        const quote = Number.isFinite(Number(b.quoteAmount)) ? Math.max(0, Number(b.quoteAmount)) : 0;
+        totalRevenue += quote;
+        // Calculate receivables per booking. Aggregate subtraction would let
+        // one customer's overpayment incorrectly offset another customer's debt.
+        outstandingRevenue += Math.max(0, quote - paid);
+      }
+    }
     const totalClients = clients.length;
     const publishedPortfolioCount = portfolio.filter(p => p.isPublished !== false).length;
 
@@ -1653,22 +2823,22 @@ class Database {
     record: Omit<CurrencyConversionRecord, 'id'>,
     adminUsername: string
   ): Promise<CurrencyConversionRecord> {
-    const db = this.getDB();
     const id = `conv_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
-    const item: CurrencyConversionRecord = {
-      id,
-      ...record
-    };
+    const item: CurrencyConversionRecord = { id, ...record };
+    const details = `Converted ${record.originalCurrency} ${record.originalAmount} -> GHS ${record.convertedAmount} (Rate: 1 ${record.originalCurrency} = GH₵${record.exchangeRate}, Type: ${record.rateType})`;
 
+    if (isStrictStorageMode()) {
+      return this.runProductionTransaction(async (transaction, firestore) => {
+        const audit = this.buildAuditLog('Currency Converted', adminUsername, 'settings', id, details);
+        transaction.set(firestore.collection('conversionHistory').doc(id), sanitizeForFirestore(item));
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+        return item;
+      });
+    }
+
+    const db = this.getDB();
     await db.collection('conversionHistory').doc(id).set(sanitizeForFirestore(item));
-    await this.addAuditLog(
-      'Currency Converted',
-      adminUsername,
-      'settings',
-      id,
-      `Converted ${record.originalCurrency} ${record.originalAmount} -> GHS ${record.convertedAmount} (Rate: 1 ${record.originalCurrency} = GH₵${record.exchangeRate}, Type: ${record.rateType})`
-    );
-
+    await this.addAuditLog('Currency Converted', adminUsername, 'settings', id, details);
     return item;
   }
 
@@ -1682,6 +2852,42 @@ class Database {
   }
 
   public async clearConversionHistory(adminUsername: string): Promise<boolean> {
+    if (isStrictStorageMode()) {
+      // Each transaction deletes at most 499 records and writes one audit
+      // entry, staying below Firestore's 500-write transaction limit. Every
+      // committed deletion chunk is independently auditable.
+      let deletedCount = 0;
+      while (true) {
+        const count = await this.runProductionTransaction(async (transaction, firestore) => {
+          const query = firestore.collection('conversionHistory').limit(499);
+          const snaps = await transaction.get(query);
+          const audit = this.buildAuditLog(
+            'Conversion History Clear Batch',
+            adminUsername,
+            'settings',
+            undefined,
+            `Deleted ${snaps.size} conversion-history records in one atomic batch`
+          );
+          for (const doc of snaps.docs) transaction.delete(doc.ref);
+          transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+          return snaps.size;
+        });
+        deletedCount += count;
+        if (count < 499) break;
+      }
+      await this.runProductionTransaction(async (transaction, firestore) => {
+        const audit = this.buildAuditLog(
+          'Conversion History Cleared',
+          adminUsername,
+          'settings',
+          undefined,
+          `Cleared admin currency conversion history; ${deletedCount} records deleted across audited batches`
+        );
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+      });
+      return true;
+    }
+
     const db = this.getDB();
     const snaps = await db.collection('conversionHistory').get();
     if (!snaps.empty) {
@@ -1753,6 +2959,49 @@ class Database {
     data: Omit<Expense, 'id' | 'createdAt' | 'updatedAt'>,
     adminUsername: string
   ): Promise<Expense> {
+
+    if (isStrictStorageMode()) {
+      const id = 'exp_' + Date.now() + '_' + crypto.randomBytes(4).toString('hex');
+      const amt = roundNonNegativeMoney(data.amount, 'Expense amount');
+      if (amt <= 0) {
+        const error: any = new Error('Expense amount must be greater than zero.');
+        error.code = 'INVALID_FINANCIAL_VALUE';
+        throw error;
+      }
+      if (!data.description || !data.description.trim()) {
+        const error: any = new Error('Expense description is required.');
+        error.code = 'INVALID_FINANCIAL_VALUE';
+        throw error;
+      }
+      const now = new Date().toISOString();
+      const expenseDate = data.date || now.split('T')[0];
+      if (!isValidDateOnly(expenseDate)) {
+        const error: any = new Error('Expense date must be a valid YYYY-MM-DD date.');
+        error.code = 'INVALID_FINANCIAL_VALUE';
+        throw error;
+      }
+      const expense: Expense = {
+        id,
+        category: data.category || 'Other',
+        amount: amt,
+        date: expenseDate,
+        description: data.description.trim(),
+        paymentMethod: data.paymentMethod || 'Mobile Money',
+        receiptRef: data.receiptRef ? data.receiptRef.trim() : undefined,
+        notes: data.notes ? data.notes.trim() : undefined,
+        createdAt: now,
+        updatedAt: now
+      };
+      await this.runProductionTransaction(async (transaction, firestore) => {
+        const audit = this.buildAuditLog(
+          'Expense Created', adminUsername, 'expense', id,
+          'Recorded expense of GH₵' + amt.toFixed(2) + ' (' + expense.category + ': ' + expense.description + ')'
+        );
+        transaction.set(firestore.collection('expenses').doc(id), sanitizeForFirestore(expense));
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+      });
+      return expense;
+    }
     const db = this.getDB();
     const id = `exp_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
     const amt = Math.max(0, Math.round(Number(data.amount || 0) * 100) / 100);
@@ -1783,6 +3032,40 @@ class Database {
   }
 
   public async updateExpense(id: string, updates: Partial<Expense>, adminUsername: string): Promise<Expense | null> {
+    if (isStrictStorageMode()) {
+      return this.runProductionTransaction(async (transaction, firestore) => {
+        const ref = firestore.collection('expenses').doc(id);
+        const snap = await transaction.get(ref);
+        if (!snap.exists) return null;
+        const expense = snap.data() as Expense;
+        if (updates.amount !== undefined) expense.amount = roundNonNegativeMoney(updates.amount, 'Expense amount');
+        if (updates.date !== undefined) {
+          if (!isValidDateOnly(updates.date)) {
+            const error: any = new Error('Expense date must use YYYY-MM-DD format.');
+            error.code = 'INVALID_FINANCIAL_VALUE';
+            throw error;
+          }
+          expense.date = updates.date;
+        }
+        if (updates.category !== undefined) expense.category = String(updates.category);
+        if (updates.description !== undefined) expense.description = String(updates.description).trim();
+        if (updates.paymentMethod !== undefined) expense.paymentMethod = String(updates.paymentMethod);
+        if (updates.receiptRef !== undefined) expense.receiptRef = updates.receiptRef ? String(updates.receiptRef).trim() : undefined;
+        if (updates.notes !== undefined) expense.notes = updates.notes ? String(updates.notes).trim() : undefined;
+        if (expense.amount <= 0 || !expense.description) {
+          const error: any = new Error('Expense amount must be greater than zero and description is required.');
+          error.code = 'INVALID_FINANCIAL_VALUE';
+          throw error;
+        }
+        expense.updatedAt = new Date().toISOString();
+        const audit = this.buildAuditLog('Expense Updated', adminUsername, 'expense', expense.id,
+          'Updated expense ' + expense.id + ' (GH₵' + expense.amount.toFixed(2) + ' - ' + expense.category + ')');
+        transaction.set(ref, sanitizeForFirestore(expense));
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+        return expense;
+      });
+    }
+
     const db = this.getDB();
     const ref = db.collection('expenses').doc(id);
     const snap = await ref.get();
@@ -1791,9 +3074,19 @@ class Database {
     const expense = snap.data() as Expense;
 
     if (updates.amount !== undefined) {
-      expense.amount = Math.max(0, Math.round(Number(updates.amount || 0) * 100) / 100);
+      expense.amount = roundNonNegativeMoney(updates.amount, 'Expense amount');
+      if (expense.amount <= 0) {
+        const error: any = new Error('Expense amount must be greater than zero.');
+        error.code = 'INVALID_FINANCIAL_VALUE';
+        throw error;
+      }
     }
-    if (updates.date && /^\d{4}-\d{2}-\d{2}$/.test(updates.date)) {
+    if (updates.date !== undefined) {
+      if (!isValidDateOnly(updates.date)) {
+        const error: any = new Error('Expense date must be a valid YYYY-MM-DD date.');
+        error.code = 'INVALID_FINANCIAL_VALUE';
+        throw error;
+      }
       expense.date = updates.date;
     }
     if (updates.category) expense.category = updates.category;
@@ -1817,6 +3110,20 @@ class Database {
   }
 
   public async deleteExpense(id: string, adminUsername: string): Promise<boolean> {
+    if (isStrictStorageMode()) {
+      return this.runProductionTransaction(async (transaction, firestore) => {
+        const ref = firestore.collection('expenses').doc(id);
+        const snap = await transaction.get(ref);
+        if (!snap.exists) return false;
+        const removed = snap.data() as Expense;
+        const audit = this.buildAuditLog('Expense Deleted', adminUsername, 'expense', id,
+          'Deleted expense of GH₵' + Number(removed.amount || 0).toFixed(2) + ' (' + removed.category + ': ' + removed.description + ')');
+        transaction.delete(ref);
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+        return true;
+      });
+    }
+
     const db = this.getDB();
     const ref = db.collection('expenses').doc(id);
     const snap = await ref.get();
@@ -2295,18 +3602,23 @@ class Database {
     let totalDeposits = 0;
     let totalFinal = 0;
     let totalAdditional = 0;
+    let refundedTotal = 0;
 
     for (const b of allBookings) {
       const isCancelled = b.bookingStatus === 'Cancelled';
       const paid = Number(b.totalPaid || 0);
-      if (isCancelled && paid === 0) continue;
+      const refund = Number(b.refundAmount || 0);
+      if (isCancelled && paid === 0 && refund === 0) continue;
 
       const bookingDateStr = b.date || (b.createdAt ? b.createdAt.split('T')[0] : '');
       if (!isDateInRange(bookingDateStr, startDate, endDate)) continue;
 
+      // Components are intentionally gross payment amounts. Refunds are exposed
+      // separately so gross components can be reconciled to net collections.
       totalDeposits += Number(b.depositAmount || 0);
       totalFinal += Number(b.finalPayment || 0);
       totalAdditional += Number(b.additionalPayment || 0);
+      refundedTotal += refund;
     }
     const totalCollected = totalDeposits + totalFinal + totalAdditional;
 
@@ -2337,7 +3649,8 @@ class Database {
       revenueByService,
       expensesByCategory,
       paidVsOutstanding,
-      incomeComponents
+      incomeComponents,
+      refundedTotal: Math.round(refundedTotal * 100) / 100
     };
   }
 

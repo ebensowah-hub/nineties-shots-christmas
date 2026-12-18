@@ -5,14 +5,18 @@
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
-    "build": "vite build && esbuild server.ts --bundle --platform=node --format=cjs --packages=external --sourcemap --outfile=dist/server.cjs",
-    "start": "node dist/server.cjs",
+    "build": "vite build && esbuild server.ts --bundle --platform=node --format=cjs --packages=external --outfile=server-dist/server.cjs",
+    "start": "node server-dist/server.cjs",
     "reset-admin": "tsx scripts/reset-admin-password.ts",
     "check:prod": "tsx scripts/preflight-check.ts",
     "predeploy": "npm run build && npm run check:prod",
     "preview": "vite preview",
-    "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "clean": "rm -rf dist server-dist server.js",
+    "lint": "tsc --noEmit",
+    "test:finance": "tsx scripts/test-financial-integrity.ts",
+    "test:finance:transactions": "tsx scripts/test-finance-transactions.ts",
+    "test:login-rate-limit": "tsx scripts/test-login-rate-limit.ts",
+    "test:cloudinary-isolation": "tsx scripts/test-cloudinary-isolation.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
@@ -20,16 +24,15 @@
     "@vitejs/plugin-react": "^5.0.4",
     "bcryptjs": "^3.0.3",
     "dotenv": "^17.2.3",
-    "express": "^4.21.2",
-    "firebase": "^12.18.0",
-    "firebase-admin": "^14.3.0",
+    "express": "^4.22.3",
+    "firebase-admin": "^14.7.0",
     "lucide-react": "^0.546.0",
     "motion": "^12.23.24",
-    "multer": "^2.3.0",
+    "multer": "^2.5.0",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
     "recharts": "^3.10.1",
-    "vite": "^6.2.3"
+    "vite": "^6.4.6"
   },
   "devDependencies": {
     "@types/bcryptjs": "^3.0.0",

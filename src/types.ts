@@ -316,7 +316,10 @@ export interface FinanceAnalyticsData {
   revenueByService: { service: string; revenue: number; count: number; percentage: number }[];
   expensesByCategory: { category: string; amount: number; count: number; percentage: number }[];
   paidVsOutstanding: { name: string; value: number; count: number; color: string }[];
+  /** Gross payment components before refunds; pair with refundedTotal to reconcile net collections. */
   incomeComponents: { name: string; value: number; percentage: number; color: string }[];
+  /** Total refunds in the selected date range, reported separately from gross payment components. */
+  refundedTotal: number;
 }
 
 export type AdminTab =
