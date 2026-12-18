@@ -15,7 +15,7 @@ const inquiryRateLimit = createPublicRateLimiter(
 const analyticsRateLimit = createPublicRateLimiter(
   60, 60 * 1000, 'Too many analytics events from this network. Please try again shortly.'
 );
-import { uploadPortfolioImage, MAX_FILE_SIZE_BYTES, checkStorageStatus } from './src/server/storageService';
+import { uploadPortfolioImage, deleteStorageImage, MAX_FILE_SIZE_BYTES, checkStorageStatus } from './src/server/storageService';
 import {
   getLiveRateToGHS,
   getAllRatesToGHS,
@@ -854,6 +854,7 @@ async function startServer() {
       });
     },
     async (req: AuthenticatedRequest, res: Response) => {
+      let uploadedImageUrl: string | undefined;
       try {
         let buffer: Buffer | null = null;
         let originalName = 'upload.jpg';
@@ -877,6 +878,7 @@ async function startServer() {
         }
 
         const result = await uploadPortfolioImage(buffer, originalName, mimeType);
+        uploadedImageUrl = result.url;
 
         await db.addAuditLog(
           'Portfolio Image Uploaded',
@@ -896,6 +898,18 @@ async function startServer() {
           browserNotice: result.browserNotice
         });
       } catch (err: any) {
+        if (uploadedImageUrl) {
+          try {
+            const cleaned = await deleteStorageImage(uploadedImageUrl);
+            if (!cleaned) console.warn('[Storage] Uploaded image could not be compensated after audit failure:', uploadedImageUrl);
+          } catch (cleanupError: any) {
+            console.warn('[Storage] Uploaded image compensation failed:', cleanupError?.message || cleanupError);
+          }
+        }
+        if (err?.code === 'STORAGE_UNAVAILABLE') {
+          sendStorageAwareError(res, err, 'Image upload could not be finalized because durable audit storage is unavailable.');
+          return;
+        }
         const isStorageError = err.message?.includes('[PORTFOLIO UPLOAD ERROR]') || err.message?.includes('Cloud media storage unavailable');
         if (isStorageError) {
           console.error('[PORTFOLIO UPLOAD ERROR]', err.message);
