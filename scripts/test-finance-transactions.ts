@@ -803,10 +803,21 @@ async function main() {
       }
       await batch.commit();
     }
+    // Expired sessions are physically pruned even when their version is still current.
+    const expiredBatch = firestoreForAuth.batch();
+    for (let index = 0; index < 2; index += 1) {
+      const sessionId = `session-cleanup-expired-${index}`;
+      expiredBatch.set(firestoreForAuth.collection('sessions').doc(sessionId), {
+        id: sessionId, userId: auth.user!.id, username: 'admin',
+        createdAt: new Date(Date.now() - 90000000).toISOString(), expiresAt: new Date(Date.now() - 1000).toISOString(),
+        sessionVersion: currentSessionVersion
+      });
+    }
+    await expiredBatch.commit();
     const stressRevokedCount = await database.revokeAllSessions(auth.user!.id, 'ci-test');
-    assert.equal(stressRevokedCount, 501, 'revoke-all must count every prior administrator session');
+    assert.equal(stressRevokedCount, 503, 'revoke-all must count every stored administrator session');
     const remainingStressSessions = await firestoreForAuth.collection('sessions').where('userId', '==', auth.user!.id).get();
-    assert.equal(remainingStressSessions.size, 0, 'chunked cleanup must remove all old sessions');
+    assert.equal(remainingStressSessions.size, 0, 'chunked cleanup must remove stale-version and expired sessions');
 
 
     assert.equal(await database.resetAdminPassword('LocalEmulatorReset2026!', 'admin'), true);
