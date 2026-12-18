@@ -161,6 +161,26 @@ function resolveClientIdentityMatch(docs: any[], email: string, phone: string): 
   return matches.values().next().value || null;
 }
 
+function assertNoFinancialHistoryRegression(previous: Booking, next: Booking): void {
+  const oldValues = [previous.depositAmount, previous.additionalPayment, previous.finalPayment, previous.refundAmount].map(v => roundNonNegativeMoney(v, 'Existing financial amount'));
+  const newValues = [next.depositAmount, next.additionalPayment, next.finalPayment, next.refundAmount].map(v => roundNonNegativeMoney(v, 'Updated financial amount'));
+  const oldQuote = roundNonNegativeMoney(previous.quoteAmount, 'Existing quote amount');
+  const newQuote = roundNonNegativeMoney(next.quoteAmount, 'Quote amount');
+  const hasHistory = oldValues.some(v => v > 0) || Number(previous.totalPaid || 0) > 0 || ['Paid', 'Partially Paid', 'Deposit Paid', 'Refunded'].includes(previous.paymentStatus);
+  if (hasHistory && oldQuote !== newQuote) {
+    const error: any = new Error('A booking quote cannot be changed after payment or refund history exists.');
+    error.code = 'FINANCIAL_RECORD_LOCKED';
+    throw error;
+  }
+  for (let i = 0; i < oldValues.length; i++) {
+    if (newValues[i] < oldValues[i]) {
+      const error: any = new Error('Recorded payment and refund amounts cannot be reduced or erased. Record an auditable adjustment instead.');
+      error.code = 'FINANCIAL_RECORD_LOCKED';
+      throw error;
+    }
+  }
+}
+
 function derivePaymentStatus(quote: number, collected: number, refund: number, deposit: number): PaymentStatus {
   const netPaid = Math.max(0, Math.round((collected - refund + Number.EPSILON) * 100) / 100);
   if (quote <= 0) return 'Not Set';
@@ -1503,6 +1523,12 @@ export class Database {
         const snap = await transaction.get(ref);
         if (!snap.exists) return false;
         const inquiry = snap.data() as Inquiry;
+        const linked = await transaction.get(firestore.collection('bookings').where('inquiryId', '==', id).limit(1));
+        if (inquiry.convertedBookingId || !linked.empty) {
+          const error: any = new Error('A converted inquiry is linked to booking history and cannot be deleted.');
+          error.code = 'FINANCIAL_RECORD_LOCKED';
+          throw error;
+        }
         let clientRef: any = null;
         let clientSnap: any = null;
         if (inquiry.clientId) {
@@ -1536,6 +1562,12 @@ export class Database {
     if (!snap.exists) return false;
 
     const inq = snap.data() as Inquiry;
+    const linked = await db.collection('bookings').where('inquiryId', '==', id).limit(1).get();
+    if (inq.convertedBookingId || !linked.empty) {
+      const error: any = new Error('A converted inquiry is linked to booking history and cannot be deleted.');
+      error.code = 'FINANCIAL_RECORD_LOCKED';
+      throw error;
+    }
     let clientRef: any = null;
     let clientSnap: any = null;
     if (inq.clientId) {
@@ -1830,6 +1862,7 @@ export class Database {
           merged.originalAmount = roundNonNegativeMoney(merged.originalAmount, 'Original amount');
         }
         merged.exchangeRate = normalizeExchangeRate(merged.exchangeRate);
+        assertNoFinancialHistoryRegression(booking, merged);
         const quote = roundNonNegativeMoney(merged.quoteAmount, 'Quote amount');
         const deposit = roundNonNegativeMoney(merged.depositAmount, 'Deposit amount');
         const additional = roundNonNegativeMoney(merged.additionalPayment, 'Additional payment');
@@ -1914,6 +1947,7 @@ export class Database {
     merged.exchangeRate = normalizeExchangeRate(merged.exchangeRate);
 
     // Recalculate financial breakdown
+    assertNoFinancialHistoryRegression(booking, merged);
     const quote = roundNonNegativeMoney(merged.quoteAmount, 'Quote amount');
     const deposit = roundNonNegativeMoney(merged.depositAmount, 'Deposit amount');
     const additional = roundNonNegativeMoney(merged.additionalPayment, 'Additional payment');
@@ -2171,6 +2205,9 @@ export class Database {
         const snap = await transaction.get(ref);
         if (!snap.exists) return null;
         const client = snap.data() as Client;
+        const allClients = await transaction.get(firestore.collection('clients'));
+        const candidate = { ...client, ...updates } as Client;
+        resolveClientIdentityMatch(allClients.docs.filter((doc: any) => doc.id !== id), String(candidate.email || ''), String(candidate.phone || ''));
         // Client profile edits must not let a request overwrite system-maintained
         // booking counts or financial aggregates.
         const profileUpdates: Partial<Pick<Client, 'name' | 'email' | 'phone' | 'whatsapp' | 'notes'>> = {};
@@ -2195,6 +2232,9 @@ export class Database {
     if (!snap.exists) return null;
 
     const client = snap.data() as Client;
+    const allClients = await db.collection('clients').get();
+    const candidate = { ...client, ...updates } as Client;
+    resolveClientIdentityMatch(allClients.docs.filter((doc: any) => doc.id !== id), String(candidate.email || ''), String(candidate.phone || ''));
     const profileUpdates: Partial<Pick<Client, 'name' | 'email' | 'phone' | 'whatsapp' | 'notes'>> = {};
     for (const key of ['name', 'email', 'phone', 'whatsapp', 'notes'] as const) {
       if (updates[key] !== undefined) {
