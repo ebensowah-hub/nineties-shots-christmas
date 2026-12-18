@@ -2536,11 +2536,21 @@ export class Database {
     // Query by the indexed clientId field rather than loading every CRM
     // record and filtering in application memory. This keeps client detail
     // reads proportional to this client's own history.
-    const [inqSnaps, bkSnaps] = await Promise.all([
-      db.collection('inquiries').where('clientId', '==', id).get(),
-      db.collection('bookings').where('clientId', '==', id).get()
-    ]);
-
+    // Use native Firestore queries when durable storage is connected. The
+    // guarded preview adapter intentionally exposes only basic collection reads,
+    // so its local fallback filters the adapter snapshot instead of calling
+    // unsupported query methods. Production Firestore remains indexed/server-side.
+    const [inqSnaps, bkSnaps] = await Promise.all(
+      ['inquiries', 'bookings'].map(async (collectionName) => {
+        if (this.firestore && this.firestoreAvailable) {
+          return this.firestore.collection(collectionName).where('clientId', '==', id).get();
+        }
+        const snapshot = await db.collection(collectionName).get();
+        return {
+          docs: snapshot.docs.filter((doc: any) => doc.data()?.clientId === id)
+        };
+      })
+    );
     const inquiries = inqSnaps.docs
       .map((d: any) => d.data() as Inquiry)
       .sort((a: Inquiry, b: Inquiry) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime());
