@@ -3819,16 +3819,37 @@ export class Database {
     limit?: number;
   }): Promise<FinancialTransaction[]> {
     const db = this.getDB();
-    const [bookingSnaps, expenseSnaps, eventSnaps, adjustmentSnaps] = await Promise.all([
-      db.collection('bookings').get(),
-      db.collection('expenses').get(),
-      db.collection('financialEvents').get(),
-      db.collection('expenseAdjustments').get()
+    let filterStart = filter?.startDate;
+    let filterEnd = filter?.endDate;
+    if (filter?.timeRange && !filterStart && !filterEnd) {
+      const resolved = resolveDateFilter(filter.timeRange);
+      filterStart = resolved.startDate;
+      filterEnd = resolved.endDate;
+    }
+    const dateFiltered = Boolean(filterStart || filterEnd);
+    const fetchDateDocs = async (collectionName: string, dateField: string) => {
+      if (dateFiltered && this.firestore && this.firestoreAvailable) {
+        let query: any = this.firestore.collection(collectionName);
+        if (filterStart) query = query.where(dateField, '>=', filterStart);
+        if (filterEnd) query = query.where(dateField, '<=', filterEnd);
+        const snapshot = await query.get();
+        return snapshot.docs;
+      }
+      const snapshot = await db.collection(collectionName).get();
+      return dateFiltered
+        ? snapshot.docs.filter((doc: any) => isDateInRange(String(doc.data()?.[dateField] || ''), filterStart, filterEnd))
+        : snapshot.docs;
+    };
+    const [bookingDocs, expenseDocs, eventDocs, adjustmentDocs] = await Promise.all([
+      dateFiltered ? Promise.resolve([] as any[]) : db.collection('bookings').get().then((snapshot: any) => snapshot.docs),
+      fetchDateDocs('expenses', 'date'),
+      fetchDateDocs('financialEvents', 'eventDate'),
+      fetchDateDocs('expenseAdjustments', 'date')
     ]);
-    const bookings = bookingSnaps.docs.map((doc: any) => doc.data() as Booking);
-    const expenses = expenseSnaps.docs.map((doc: any) => doc.data() as Expense);
-    const events = eventSnaps.docs.map((doc: any) => doc.data() as FinancialEvent);
-    const expenseAdjustments = adjustmentSnaps.docs.map((doc: any) => doc.data() as ExpenseAdjustment);
+    const bookings = bookingDocs.map((doc: any) => doc.data() as Booking);
+    const expenses = expenseDocs.map((doc: any) => doc.data() as Expense);
+    const events = eventDocs.map((doc: any) => doc.data() as FinancialEvent);
+    const expenseAdjustments = adjustmentDocs.map((doc: any) => doc.data() as ExpenseAdjustment);
     const eventsByBooking = new Set(events.map(event => event.bookingId).filter(Boolean));
     const transactions: FinancialTransaction[] = [];
 
@@ -3970,13 +3991,6 @@ export class Database {
           (t.notes && t.notes.toLowerCase().includes(q)) ||
           (t.paymentMethod && t.paymentMethod.toLowerCase().includes(q))
         );
-      }
-      let filterStart = filter.startDate;
-      let filterEnd = filter.endDate;
-      if (filter.timeRange && !filterStart && !filterEnd) {
-        const resolved = resolveDateFilter(filter.timeRange);
-        filterStart = resolved.startDate;
-        filterEnd = resolved.endDate;
       }
       if (filterStart || filterEnd) result = result.filter(t => Boolean(t.date) && isDateInRange(t.date, filterStart, filterEnd));
     }
