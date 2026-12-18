@@ -1139,7 +1139,7 @@ export class Database {
     }
   }
 
-  private async cleanupAdminSessions(userId: string, excludeSessionId?: string): Promise<void> {
+  private async cleanupAdminSessions(userId: string, keepSessionVersion?: number): Promise<void> {
     try {
       let docs: any[] = [];
       if (isStrictStorageMode()) {
@@ -1150,7 +1150,7 @@ export class Database {
         const snapshot = await this.getDB().collection('sessions').get();
         docs = snapshot.docs.filter((doc: any) => (doc.data() as Session).userId === userId);
       }
-      docs = docs.filter(doc => doc.id !== excludeSessionId);
+      docs = docs.filter(doc => keepSessionVersion === undefined || Number((doc.data() as Session).sessionVersion || 0) < keepSessionVersion);
       for (let i = 0; i < docs.length; i += 499) {
         const chunk = docs.slice(i, i + 499);
         if (isStrictStorageMode()) {
@@ -1180,14 +1180,16 @@ export class Database {
       }
       const snapshot = await this.firestore.collection('sessions').where('userId', '==', userId).get();
       sessionCount = snapshot.size;
+      let nextSessionVersion = 0;
       await this.runProductionTransaction(async (transaction, firestore) => {
         const adminRef = firestore.collection('adminUsers').doc(userId);
         const adminSnap = await transaction.get(adminRef);
         if (!adminSnap.exists) { const error: any = new Error('Administrator not found.'); error.code = 'RECORD_NOT_FOUND'; throw error; }
         const admin = adminSnap.data() as StoredAdminUser;
+        nextSessionVersion = Number(admin.sessionVersion || 0) + 1;
         const audit = this.buildAuditLog('Revoke All Sessions', adminUsername, 'auth', userId,
           `Invalidated ${sessionCount} sessions by advancing the administrator session version`);
-        transaction.update(adminRef, { sessionVersion: Number(admin.sessionVersion || 0) + 1 });
+        transaction.update(adminRef, { sessionVersion: nextSessionVersion });
         transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
       });
     } else {
@@ -1198,11 +1200,14 @@ export class Database {
       const admin = adminSnap.data() as StoredAdminUser;
       const sessionsSnap = await db.collection('sessions').get();
       sessionCount = sessionsSnap.docs.filter((doc: any) => (doc.data() as Session).userId === userId).length;
-      await adminRef.update({ sessionVersion: Number(admin.sessionVersion || 0) + 1 });
+      const nextSessionVersion = Number(admin.sessionVersion || 0) + 1;
+      await adminRef.update({ sessionVersion: nextSessionVersion });
       await this.addAuditLog('Revoke All Sessions', adminUsername, 'auth', userId,
         `Invalidated ${sessionCount} sessions by advancing the administrator session version`);
     }
-    await this.cleanupAdminSessions(userId);
+    const latestAdmin = isStrictStorageMode() ? null : undefined;
+    void latestAdmin;
+    await this.cleanupAdminSessions(userId, undefined);
     return sessionCount;
   }
 
@@ -1218,13 +1223,14 @@ export class Database {
       const newToken = crypto.randomBytes(32).toString('hex');
       const now = new Date().toISOString();
       const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+      let nextSessionVersion = 0;
       const result = await this.runProductionTransaction(async (transaction, firestore) => {
         const adminRef = firestore.collection('adminUsers').doc(userId);
         const adminSnap = await transaction.get(adminRef);
         if (!adminSnap.exists) return { success: false, error: 'Administrator not found' };
         const admin = adminSnap.data() as StoredAdminUser;
         if (!bcrypt.compareSync(currentPlain, admin.passwordHash)) return { success: false, error: 'Current password is incorrect' };
-        const nextSessionVersion = Number(admin.sessionVersion || 0) + 1;
+        nextSessionVersion = Number(admin.sessionVersion || 0) + 1;
         const audit = this.buildAuditLog('Password Changed', adminUsername, 'auth', admin.id,
           'Admin password updated; prior sessions invalidated by session-version rotation');
         transaction.update(adminRef, { passwordHash: newHash, mustChangePassword: false, sessionVersion: nextSessionVersion });
@@ -1237,7 +1243,7 @@ export class Database {
         const { passwordHash: _, sessionVersion: __, ...userSafe } = admin;
         return { success: true, newToken, user: { ...userSafe, mustChangePassword: false } };
       });
-      if (result.success && result.newToken) await this.cleanupAdminSessions(userId, hashSessionToken(result.newToken));
+      if (result.success) await this.cleanupAdminSessions(userId, nextSessionVersion);
       return result;
     }
     const db = this.getDB();
@@ -1259,7 +1265,7 @@ export class Database {
     }));
     await this.addAuditLog('Password Changed', adminUsername, 'auth', admin.id,
       'Admin password updated; prior sessions invalidated by session-version rotation');
-    await this.cleanupAdminSessions(userId, sessionId);
+    await this.cleanupAdminSessions(userId, nextSessionVersion);
     const { passwordHash: _, sessionVersion: __, ...userSafe } = admin;
     return { success: true, newToken, user: { ...userSafe, mustChangePassword: false } };
   }
@@ -1288,7 +1294,7 @@ export class Database {
         const admins = await this.firestore!.collection('adminUsers').get();
         const admin = admins.docs.map((doc: any) => doc.data() as StoredAdminUser)
           .find(user => user.username.toLowerCase() === adminUsername.toLowerCase());
-        if (admin) await this.cleanupAdminSessions(admin.id);
+        if (admin) await this.cleanupAdminSessions(admin.id, Number(admin.sessionVersion || 0));
       }
       return reset;
     }
@@ -1303,7 +1309,7 @@ export class Database {
     });
     await this.addAuditLog('Admin Password Reset', admin.username, 'auth', admin.id,
       'Administrator password reset; all previous sessions invalidated by session-version rotation');
-    await this.cleanupAdminSessions(admin.id);
+    await this.cleanupAdminSessions(admin.id, Number(admin.sessionVersion || 0) + 1);
     return true;
   }
 
