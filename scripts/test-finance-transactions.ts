@@ -467,7 +467,7 @@ async function main() {
       .filter(item => item.bookingId === legacyBooking.id);
     assert.deepEqual(legacyDatedTransactions.map(item => item.id), [legacyPayment.id],
       'date filtering must include only the actual new event, not undated legacy amounts');
-    assert.equal((await database.getFinanceOverview('this_month')).totalRevenue, 5,
+    assert.equal((await database.getFinanceOverview('custom', '2026-12-28', '2026-12-28')).totalRevenue, 5,
       'period revenue must exclude legacy balances with unknown payment dates');
 
     const expense = await database.createExpense({
