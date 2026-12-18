@@ -1578,8 +1578,14 @@ export class Database {
     if (!snap.exists) return false;
 
     const inq = snap.data() as Inquiry;
-    const linked = await db.collection('bookings').where('inquiryId', '==', id).limit(1).get();
-    if (inq.convertedBookingId || !linked.empty) {
+    // The non-strict local-store adapter intentionally exposes only basic
+    // collection reads, not Firestore's query-builder API. Keep this preview
+    // path compatible while strict production mode uses the indexed query above.
+    const linkedBookings = await db.collection('bookings').get();
+    const hasLinkedBooking = linkedBookings.docs.some((doc: any) =>
+      (doc.data() as Booking).inquiryId === id
+    );
+    if (inq.convertedBookingId || hasLinkedBooking) {
       const error: any = new Error('A converted inquiry is linked to booking history and cannot be deleted.');
       error.code = 'FINANCIAL_RECORD_LOCKED';
       throw error;
