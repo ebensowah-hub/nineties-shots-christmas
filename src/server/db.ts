@@ -3254,11 +3254,20 @@ export class Database {
     let outstandingPayments = 0, paidBookingsCount = 0, totalBookingsCount = 0;
 
     for (const event of events) {
-      if (event.eventType !== 'payment' && event.eventType !== 'refund') continue;
+      if (!['payment', 'refund', 'opening_balance'].includes(event.eventType)) continue;
       const amount = Number(event.amount || 0);
-      const sign = event.eventType === 'refund' ? -1 : 1;
       const date = event.eventDate || '';
       const inRange = Boolean(date) && isDateInRange(date, startDate, endDate);
+      if (event.eventType === 'opening_balance') {
+        if (isAllTime) {
+          totalRevenue += amount;
+          if (event.component === 'deposit') depositRevenue += amount;
+          else if (event.component === 'final_payment') finalPaymentRevenue += amount;
+          else additionalPaymentRevenue += amount;
+        }
+        continue;
+      }
+      const sign = event.eventType === 'refund' ? -1 : 1;
       if (inRange || isAllTime) totalRevenue += sign * amount;
       if (event.eventType === 'refund') {
         if (inRange || isAllTime) refundedTotal += amount;
@@ -3740,9 +3749,10 @@ export class Database {
     // Real payment/refund events are the source of truth. Their event date,
     // method, reference and actor are never inferred from booking metadata.
     for (const event of events) {
-      if (event.eventType !== 'payment' && event.eventType !== 'refund') continue;
+      if (!['payment', 'refund', 'opening_balance'].includes(event.eventType)) continue;
       const booking = event.bookingId ? bookings.find(item => item.id === event.bookingId) : undefined;
       const isRefund = event.eventType === 'refund';
+      const isOpening = event.eventType === 'opening_balance' || Boolean(event.legacyDateUnknown);
       const type: FinancialTransaction['type'] = isRefund ? 'refund'
         : event.component === 'deposit' ? 'deposit'
         : event.component === 'final_payment' ? 'final_payment'
@@ -3751,8 +3761,8 @@ export class Database {
         id: event.id,
         date: event.eventDate || '',
         type,
-        typeLabel: isRefund ? 'Refund' : event.component === 'deposit' ? 'Deposit Payment' : event.component === 'final_payment' ? 'Final Payment' : 'Additional Payment',
-        title: (isRefund ? 'Refund — ' : 'Payment — ') + (booking?.serviceTitle || 'Booking'),
+        typeLabel: isOpening ? 'Legacy opening balance · date unknown' : isRefund ? 'Refund' : event.component === 'deposit' ? 'Deposit Payment' : event.component === 'final_payment' ? 'Final Payment' : 'Additional Payment',
+        title: (isRefund ? 'Refund — ' : isOpening ? 'Legacy opening balance — ' : 'Payment — ') + (booking?.serviceTitle || 'Booking'),
         clientOrPayee: booking?.clientName || event.bookingReference || 'Legacy client',
         serviceOrCategory: booking?.serviceTitle || 'Booking',
         amount: isRefund ? -Number(event.amount || 0) : Number(event.amount || 0),
@@ -3761,6 +3771,7 @@ export class Database {
         notes: [
           event.reference ? 'Reference: ' + event.reference : '',
           event.notes || '',
+          event.legacyDateUnknown ? 'Historical transaction date and payment method unavailable; this is an undated opening balance.' : '',
           'Recorded by ' + event.actor,
           'Recorded at ' + event.recordedAt
         ].filter(Boolean).join(' · ') || undefined,
