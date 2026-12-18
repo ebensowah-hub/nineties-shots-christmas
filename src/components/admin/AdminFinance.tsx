@@ -15,7 +15,8 @@ import {
   getAdminExpenses,
   createAdminExpense,
   updateAdminExpense,
-  deleteAdminExpense
+  deleteAdminExpense,
+  recordExpenseAdjustment
 } from '../../lib/api';
 import {
   ResponsiveContainer,
@@ -109,6 +110,14 @@ export const AdminFinance: React.FC<AdminFinanceProps> = ({ bookings, onRefreshA
   const [isExpenseModalOpen, setIsExpenseModalOpen] = useState<boolean>(false);
   const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
   const [deletingExpenseId, setDeletingExpenseId] = useState<string | null>(null);
+  const [adjustingExpense, setAdjustingExpense] = useState<Expense | null>(null);
+  const [adjustmentAmount, setAdjustmentAmount] = useState('');
+  const [adjustmentDate, setAdjustmentDate] = useState(new Date().toISOString().split('T')[0]);
+  const [adjustmentReason, setAdjustmentReason] = useState('');
+  const [adjustmentMethod, setAdjustmentMethod] = useState<PaymentMethod>('Mobile Money');
+  const [adjustmentReference, setAdjustmentReference] = useState('');
+  const [adjustmentNotes, setAdjustmentNotes] = useState('');
+  const [adjustmentKey, setAdjustmentKey] = useState(() => crypto.randomUUID());
 
   // Expense Form Fields
   const [formDate, setFormDate] = useState<string>(new Date().toISOString().split('T')[0]);
@@ -259,6 +268,46 @@ export const AdminFinance: React.FC<AdminFinanceProps> = ({ bookings, onRefreshA
     }
   };
 
+  const handleOpenExpenseAdjustment = (expense: Expense) => {
+    setAdjustingExpense(expense);
+    setAdjustmentAmount('');
+    setAdjustmentDate(new Date().toISOString().split('T')[0]);
+    setAdjustmentReason('');
+    setAdjustmentMethod('Mobile Money');
+    setAdjustmentReference('');
+    setAdjustmentNotes('');
+    setAdjustmentKey(crypto.randomUUID());
+    setActionError(null);
+  };
+
+  const handleSaveExpenseAdjustment = async () => {
+    if (!adjustingExpense) return;
+    const amount = Number(adjustmentAmount);
+    if (!Number.isFinite(amount) || amount === 0 || !adjustmentReason.trim()) {
+      setActionError('Enter a non-zero adjustment and explain the reason.');
+      return;
+    }
+    try {
+      setFormSubmitting(true);
+      setActionError(null);
+      await recordExpenseAdjustment(adjustingExpense.id, {
+        amount, date: adjustmentDate, reason: adjustmentReason.trim(),
+        paymentMethod: adjustmentMethod, reference: adjustmentReference.trim() || undefined,
+        notes: adjustmentNotes.trim() || undefined, idempotencyKey: adjustmentKey
+      });
+      setAdjustingExpense(null);
+      setAdjustmentKey(crypto.randomUUID());
+      setActionSuccess('Expense correction recorded. The original entry remains unchanged.');
+      await loadFinanceData(false);
+      if (onRefreshAll) onRefreshAll();
+      setTimeout(() => setActionSuccess(null), 4000);
+    } catch (err: any) {
+      setActionError(err.message || 'Failed to record expense correction');
+    } finally {
+      setFormSubmitting(false);
+    }
+  };
+
   // Filtered Expenses
   const filteredExpenses = useMemo(() => {
     return expenses.filter(e => {
@@ -315,7 +364,7 @@ export const AdminFinance: React.FC<AdminFinanceProps> = ({ bookings, onRefreshA
       e.date,
       `"${e.category}"`,
       `"${e.description.replace(/"/g, '""')}"`,
-      e.amount.toFixed(2),
+      (e.adjustedAmount ?? e.amount).toFixed(2),
       `"${e.paymentMethod}"`,
       `"${e.receiptRef || ''}"`,
       `"${(e.notes || '').replace(/"/g, '""')}"`
@@ -962,11 +1011,11 @@ export const AdminFinance: React.FC<AdminFinanceProps> = ({ bookings, onRefreshA
                           {expense.notes || '—'}
                         </td>
                         <td className="p-4 text-right text-rose-400 font-bold whitespace-nowrap font-mono">
-                          -GH₵{expense.amount.toFixed(2)}
+                          -GH₵{(expense.adjustedAmount ?? expense.amount).toFixed(2)}
                         </td>
                         <td className="p-4 text-center whitespace-nowrap">
                           <div className="flex items-center justify-center gap-2">
-                            <span className="text-[10px] uppercase text-neutral-500">Immutable</span>
+                            <button onClick={() => handleOpenExpenseAdjustment(expense)} className="px-2 py-1 border border-neutral-700 text-neutral-300 hover:border-amber-500 hover:text-amber-300 text-[10px] uppercase">Correct</button>
                           </div>
                         </td>
                       </tr>
@@ -986,7 +1035,7 @@ export const AdminFinance: React.FC<AdminFinanceProps> = ({ bookings, onRefreshA
             <div className="p-4 bg-black border-t border-neutral-900 flex items-center justify-between font-mono text-xs text-neutral-400">
               <span>Showing {filteredExpenses.length} expense records</span>
               <span className="font-bold text-rose-400">
-                Filtered Total: -GH₵{filteredExpenses.reduce((sum, e) => sum + e.amount, 0).toFixed(2)}
+                Filtered Total: -GH₵{filteredExpenses.reduce((sum, e) => sum + (e.adjustedAmount ?? e.amount), 0).toFixed(2)}
               </span>
             </div>
           </div>
@@ -1319,6 +1368,33 @@ export const AdminFinance: React.FC<AdminFinanceProps> = ({ bookings, onRefreshA
                 >
                   {formSubmitting ? 'Deleting...' : 'Confirm Delete'}
                 </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* MODAL: APPEND-ONLY EXPENSE CORRECTION */}
+      <AnimatePresence>
+        {adjustingExpense && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
+            <motion.div initial={{ opacity: 0, scale: 0.96 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.96 }} className="bg-[#0f0f0f] border border-neutral-800 p-6 max-w-lg w-full font-mono text-xs space-y-4 shadow-2xl">
+              <div className="flex items-center justify-between border-b border-neutral-900 pb-3">
+                <div><span className="text-[10px] text-amber-300 uppercase block">Append-only correction</span><h3 className="text-white font-heading uppercase text-sm">{adjustingExpense.description}</h3></div>
+                <button onClick={() => setAdjustingExpense(null)} className="text-neutral-500 hover:text-white"><X className="w-4 h-4" /></button>
+              </div>
+              <p className="text-neutral-400">The original expense will remain unchanged. A positive amount increases the expense; a negative amount reduces or reverses it. The final total cannot fall below GH₵0.00.</p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1"><label className="text-[10px] text-neutral-400 uppercase">Signed adjustment (GH₵)</label><input type="number" step="0.01" value={adjustmentAmount} onChange={e => setAdjustmentAmount(e.target.value)} placeholder="e.g. -20.00" className="w-full bg-black border border-neutral-800 p-2 text-white" /></div>
+                <div className="space-y-1"><label className="text-[10px] text-neutral-400 uppercase">Correction date</label><input type="date" value={adjustmentDate} onChange={e => setAdjustmentDate(e.target.value)} className="w-full bg-black border border-neutral-800 p-2 text-white" /></div>
+                <div className="space-y-1 sm:col-span-2"><label className="text-[10px] text-neutral-400 uppercase">Reason *</label><input value={adjustmentReason} onChange={e => setAdjustmentReason(e.target.value)} maxLength={500} className="w-full bg-black border border-neutral-800 p-2 text-white" placeholder="Explain the correction or reversal" /></div>
+                <div className="space-y-1"><label className="text-[10px] text-neutral-400 uppercase">Method</label><select value={adjustmentMethod} onChange={e => setAdjustmentMethod(e.target.value as PaymentMethod)} className="w-full bg-black border border-neutral-800 p-2 text-white">{PAYMENT_METHODS.map(method => <option key={method}>{method}</option>)}</select></div>
+                <div className="space-y-1"><label className="text-[10px] text-neutral-400 uppercase">Reference</label><input value={adjustmentReference} onChange={e => setAdjustmentReference(e.target.value)} maxLength={120} className="w-full bg-black border border-neutral-800 p-2 text-white" /></div>
+                <div className="space-y-1 sm:col-span-2"><label className="text-[10px] text-neutral-400 uppercase">Notes</label><input value={adjustmentNotes} onChange={e => setAdjustmentNotes(e.target.value)} maxLength={500} className="w-full bg-black border border-neutral-800 p-2 text-white" /></div>
+              </div>
+              <div className="flex justify-end gap-3 border-t border-neutral-900 pt-3">
+                <button onClick={() => setAdjustingExpense(null)} className="px-3 py-2 text-neutral-400 hover:text-white">Cancel</button>
+                <button onClick={handleSaveExpenseAdjustment} disabled={formSubmitting || !adjustmentAmount || Number(adjustmentAmount) === 0 || !adjustmentReason.trim()} className="px-4 py-2 bg-white text-black font-bold uppercase disabled:opacity-40">{formSubmitting ? 'Saving…' : 'Save Correction'}</button>
               </div>
             </motion.div>
           </div>
