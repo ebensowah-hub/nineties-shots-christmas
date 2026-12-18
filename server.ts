@@ -395,21 +395,26 @@ async function startServer() {
       const { username, password } = req.body;
       const clientIp = req.ip || 'unknown';
 
-      if (!username || !password) {
+      if (typeof username !== 'string' || typeof password !== 'string' || !username.trim() || !password) {
         res.status(400).json({ error: 'Username and password are required' });
         return;
       }
+      if (username.length > 128 || password.length > 1024) {
+        res.status(400).json({ error: 'Username or password exceeds the allowed length.' });
+        return;
+      }
 
-      // Rate limit check (IP+Username and Account-level lockout)
-      const rateLimit = checkLoginRateLimit(clientIp, String(username));
+      // Per-network throttling only. Avoid username-wide lockouts that an attacker
+      // could trigger remotely to deny the legitimate administrator access.
+      const rateLimit = checkLoginRateLimit(clientIp, username);
       if (!rateLimit.allowed) {
         if (rateLimit.isAccountLockout) {
           await db.addAuditLog(
             'Account Locked',
-            String(username),
+            username,
             'auth',
             'admin-login',
-            `Account locked due to exceeding failure threshold (15 attempts/hour) across networks.`
+            `Login throttling triggered for this network.`
           );
         } else {
           await db.addAuditLog(
@@ -431,7 +436,7 @@ async function startServer() {
       const auth = await db.authenticateAdmin(String(username), String(password));
       if (!auth.success) {
         // Record failed attempt
-        const { isNowLocked } = recordFailedLogin(clientIp, String(username));
+        const { isNowLocked } = recordFailedLogin(clientIp, username);
         await db.addAuditLog(
           'Failed Login Attempt',
           String(username),
@@ -455,7 +460,7 @@ async function startServer() {
       }
 
       // Successful login - clear failed attempts
-      clearLoginAttempts(clientIp, String(username));
+      clearLoginAttempts(clientIp, username);
 
       res.json({
         success: true,
