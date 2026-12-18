@@ -380,20 +380,37 @@ export class Database {
         this.firestoreAvailable = false;
         return;
       }
-      let projectId = process.env.FIREBASE_PROJECT_ID || process.env.GCP_PROJECT;
+      const isStagingDeployment = process.env.DEPLOYMENT_ENV === 'staging';
+      let projectId = process.env.FIREBASE_PROJECT_ID || (isStagingDeployment ? undefined : process.env.GCP_PROJECT);
       let databaseId = process.env.FIRESTORE_DATABASE_ID || '(default)';
+
+      // A staging service must never silently inherit the Firebase project embedded
+      // in the client app config or fall back to Render's ambient credentials.
+      // Require an explicitly supplied, isolated project and service account.
+      if (isStagingDeployment) {
+        if (!process.env.FIREBASE_PROJECT_ID?.trim()) {
+          throw new Error('Staging requires an explicit FIREBASE_PROJECT_ID; bundled Firebase config fallback is disabled.');
+        }
+        if (!process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim()) {
+          throw new Error('Staging requires an explicit FIREBASE_SERVICE_ACCOUNT_JSON; ambient credentials are disabled.');
+        }
+      }
 
       const configPath = path.join(process.cwd(), 'firebase-applet-config.json');
       if (fs.existsSync(configPath)) {
         try {
           const config = JSON.parse(fs.readFileSync(configPath, 'utf-8'));
-          if (!projectId && config.projectId) {
+          if (!isStagingDeployment && !projectId && config.projectId) {
             projectId = config.projectId;
           }
-          if (!process.env.FIRESTORE_DATABASE_ID && config.firestoreDatabaseId) {
+          if (isStagingDeployment && config.projectId && projectId === config.projectId) {
+            throw new Error('Staging FIREBASE_PROJECT_ID must be isolated from the Firebase project embedded in the client app config.');
+          }
+          if (!isStagingDeployment && !process.env.FIRESTORE_DATABASE_ID && config.firestoreDatabaseId) {
             databaseId = config.firestoreDatabaseId;
           }
         } catch (e) {
+          if (isStagingDeployment) throw e;
           console.warn('[DB] Failed to parse firebase-applet-config.json:', e);
         }
       }
