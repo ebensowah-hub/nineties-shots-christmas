@@ -323,7 +323,7 @@ export async function uploadPortfolioImage(
   }
 
   const { cloudName, apiKey, apiSecret, isConfigured } = getCloudinaryConfig();
-  const folder = 'nineties-shots/portfolio';
+  const folder = getCloudinaryPortfolioFolder();
 
   if (!isConfigured) {
     throw new Error(
