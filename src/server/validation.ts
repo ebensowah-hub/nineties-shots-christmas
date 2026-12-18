@@ -11,13 +11,28 @@ interface LoginAttemptRecord {
 }
 
 const ipUserAttempts = new Map<string, LoginAttemptRecord>();
+const ipFailureAttempts = new Map<string, number[]>();
 const MAX_TRACKED_LOGIN_KEYS = 10_000;
+const MAX_TRACKED_LOGIN_IPS = 5_000;
 
 // IP + Username: 5 attempts per 15 minutes
 const MAX_IP_USER_ATTEMPTS = 5;
 const IP_USER_WINDOW_MS = 15 * 60 * 1000;
+// Independent network-wide limit prevents attackers rotating usernames.
+const MAX_IP_ATTEMPTS = 20;
+const IP_WINDOW_MS = 15 * 60 * 1000;
 
 function pruneLoginAttempts(now: number): void {
+  for (const [ip, attempts] of ipFailureAttempts) {
+    const active = attempts.filter(timestamp => now - timestamp < IP_WINDOW_MS);
+    if (active.length === 0) ipFailureAttempts.delete(ip);
+    else ipFailureAttempts.set(ip, active);
+  }
+  while (ipFailureAttempts.size >= MAX_TRACKED_LOGIN_IPS) {
+    const oldestIp = ipFailureAttempts.keys().next().value;
+    if (oldestIp === undefined) break;
+    ipFailureAttempts.delete(oldestIp);
+  }
   for (const [key, record] of ipUserAttempts) {
     record.attempts = record.attempts.filter(timestamp => now - timestamp < IP_USER_WINDOW_MS);
     if (record.attempts.length === 0) ipUserAttempts.delete(key);
@@ -29,8 +44,12 @@ function pruneLoginAttempts(now: number): void {
   }
 }
 
+function cleanLoginIp(ip: string): string {
+  return (ip || 'unknown').slice(0, 128);
+}
+
 function loginKey(ip: string, username: string): string {
-  const cleanIp = (ip || 'unknown').slice(0, 128);
+  const cleanIp = cleanLoginIp(ip);
   const cleanUser = (username || '').trim().toLowerCase().slice(0, 128);
   return JSON.stringify([cleanIp, cleanUser]);
 }
@@ -43,16 +62,28 @@ export function checkLoginRateLimit(ip: string, username: string): {
   message?: string;
 } {
   const now = Date.now();
-  const record = ipUserAttempts.get(loginKey(ip, username));
-  if (!record) return { allowed: true, attemptsLeft: MAX_IP_USER_ATTEMPTS };
+  const cleanIp = cleanLoginIp(ip);
+  const ipAttempts = (ipFailureAttempts.get(cleanIp) || []).filter(timestamp => now - timestamp < IP_WINDOW_MS);
+  if (ipAttempts.length === 0) ipFailureAttempts.delete(cleanIp);
+  else ipFailureAttempts.set(cleanIp, ipAttempts);
+  if (ipAttempts.length >= MAX_IP_ATTEMPTS) {
+    return {
+      allowed: false,
+      isAccountLockout: false,
+      retryAfterSeconds: Math.max(1, Math.ceil((IP_WINDOW_MS - (now - ipAttempts[0])) / 1000)),
+      message: 'Too many failed login attempts from this network. Please try again later.'
+    };
+  }
 
+  const key = loginKey(ip, username);
+  const record = ipUserAttempts.get(key);
+  if (!record) return { allowed: true, attemptsLeft: MAX_IP_USER_ATTEMPTS };
   record.attempts = record.attempts.filter(timestamp => now - timestamp < IP_USER_WINDOW_MS);
   record.lastSeenAt = now;
   if (record.attempts.length === 0) {
-    ipUserAttempts.delete(loginKey(ip, username));
+    ipUserAttempts.delete(key);
     return { allowed: true, attemptsLeft: MAX_IP_USER_ATTEMPTS };
   }
-
   if (record.attempts.length >= MAX_IP_USER_ATTEMPTS) {
     const oldest = record.attempts[0];
     return {
@@ -65,16 +96,21 @@ export function checkLoginRateLimit(ip: string, username: string): {
   return { allowed: true, attemptsLeft: MAX_IP_USER_ATTEMPTS - record.attempts.length };
 }
 
-export function recordFailedLogin(ip: string, username: string): { isNowLocked: boolean } {
+export function recordFailedLogin(ip: string, username: string): { isNowLocked: boolean; shouldAudit: boolean } {
   const now = Date.now();
   const key = loginKey(ip, username);
+  const cleanIp = cleanLoginIp(ip);
   pruneLoginAttempts(now);
   const record = ipUserAttempts.get(key) || { attempts: [], lastSeenAt: now };
   record.attempts = record.attempts.filter(timestamp => now - timestamp < IP_USER_WINDOW_MS);
+  const shouldAudit = record.attempts.length === 0;
   record.attempts.push(now);
   record.lastSeenAt = now;
   ipUserAttempts.set(key, record);
-  return { isNowLocked: false };
+  const networkAttempts = (ipFailureAttempts.get(cleanIp) || []).filter(timestamp => now - timestamp < IP_WINDOW_MS);
+  networkAttempts.push(now);
+  ipFailureAttempts.set(cleanIp, networkAttempts);
+  return { isNowLocked: false, shouldAudit };
 }
 
 export function clearLoginAttempts(ip: string, username: string): void {
