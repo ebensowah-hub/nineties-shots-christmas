@@ -1158,7 +1158,15 @@ export class Database {
         const snapshot = await this.getDB().collection('sessions').get();
         docs = snapshot.docs.filter((doc: any) => (doc.data() as Session).userId === userId);
       }
-      docs = docs.filter(doc => keepSessionVersion === undefined || Number((doc.data() as Session).sessionVersion || 0) < keepSessionVersion);
+      const now = Date.now();
+      docs = docs.filter(doc => {
+        const session = doc.data() as Session;
+        const expiresAt = new Date(session.expiresAt || 0).getTime();
+        const expired = !Number.isFinite(expiresAt) || expiresAt <= now;
+        const staleVersion = keepSessionVersion !== undefined
+          && Number(session.sessionVersion || 0) < keepSessionVersion;
+        return expired || staleVersion;
+      });
       for (let i = 0; i < docs.length; i += 499) {
         const chunk = docs.slice(i, i + 499);
         if (isStrictStorageMode()) {
