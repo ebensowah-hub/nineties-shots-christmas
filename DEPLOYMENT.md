@@ -19,6 +19,7 @@ This application is designed to use Firestore as its production system of record
 | `CLOUDINARY_CLOUD_NAME` | Cloudinary account name for portfolio media. |
 | `CLOUDINARY_API_KEY` | Cloudinary API key. |
 | `CLOUDINARY_API_SECRET` | Cloudinary API secret; never commit it. |
+| `CLOUDINARY_PORTFOLIO_FOLDER` | Environment-specific portfolio folder. Defaults to `nineties-shots/portfolio`; staging must use `nineties-shots-staging/portfolio`. |
 | `CORS_ORIGINS` | Comma-separated exact browser origins allowed to call the API, e.g. the production Netlify site origin. Do not use `*`. |
 | `TRUST_PROXY_HOPS` | Number of trusted reverse-proxy hops. Use the value confirmed for the hosting topology; Render commonly sits behind one trusted proxy. |
 
@@ -39,7 +40,8 @@ Never put real secrets in this file, source control, client-side `VITE_*` variab
 - Do not rely on `DB_FILE_PATH` or local JSON as a production persistence fallback.
 - Configure the exact frontend origin(s) in `CORS_ORIGINS`; browser preflight requests from unlisted origins are rejected.
 - Confirm the service account has the required Firestore access in the intended project and database.
-- Confirm Cloudinary credentials before enabling portfolio uploads.
+- Confirm Cloudinary credentials and the environment-specific `CLOUDINARY_PORTFOLIO_FOLDER` before enabling portfolio uploads. Staging must not use the production folder.
+- Cloudinary deletion accepts only HTTPS image URLs in the configured cloud and exact portfolio folder; transformed or out-of-folder URLs are refused.
 - Use `GET /api/health` as the hosting health-check path.
 - Run `npm run check:prod` after building and before deployment.
 
