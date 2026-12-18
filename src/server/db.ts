@@ -34,7 +34,8 @@ import {
   FinancialTransaction,
   FinanceAnalyticsData,
   FinancialEvent,
-  ExpenseAdjustment
+  ExpenseAdjustment,
+  ExpenseBalance
 } from '../types';
 import { portfolioItems as defaultPortfolioItems, heroImage as defaultHero, photographerPortrait as defaultPortrait } from '../data/portfolioData';
 import { servicesData as defaultServices } from '../data/servicesData';
@@ -84,6 +85,7 @@ export interface DatabaseSchema {
   conversionHistory: CurrencyConversionRecord[];
   financialEvents: FinancialEvent[];
   expenseAdjustments: ExpenseAdjustment[];
+  expenseBalances: ExpenseBalance[];
 }
 
 function isStrictStorageMode(): boolean {
@@ -326,7 +328,8 @@ export class Database {
     auditLogs: [],
     conversionHistory: [],
     financialEvents: [],
-    expenseAdjustments: []
+    expenseAdjustments: [],
+    expenseBalances: []
   };
 
   constructor() {
@@ -3329,6 +3332,7 @@ export class Database {
           'Recorded expense of GH₵' + amt.toFixed(2) + ' (' + expense.category + ': ' + expense.description + ')'
         );
         transaction.set(firestore.collection('expenses').doc(id), sanitizeForFirestore(expense));
+        transaction.set(firestore.collection('expenseBalances').doc(id), sanitizeForFirestore({ expenseId: id, currentAmount: amt, updatedAt: now }));
         transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
       });
       return expense;
@@ -3351,6 +3355,7 @@ export class Database {
     };
 
     await db.collection('expenses').doc(id).set(sanitizeForFirestore(expense));
+    await db.collection('expenseBalances').doc(id).set(sanitizeForFirestore({ expenseId: id, currentAmount: amt, updatedAt: expense.updatedAt }));
     await this.addAuditLog(
       'Expense Created',
       adminUsername,
@@ -3388,13 +3393,21 @@ export class Database {
         const expenseRef = firestore.collection('expenses').doc(expenseId);
         const expenseSnap = await transaction.get(expenseRef);
         if (!expenseSnap.exists) { const error: any = new Error('Expense not found.'); error.code = 'RECORD_NOT_FOUND'; throw error; }
-        const adjustmentSnaps = await transaction.get(firestore.collection('expenseAdjustments').where('expenseId', '==', expenseId));
-        const current = Number(expenseSnap.data()?.amount || 0) + adjustmentSnaps.docs.reduce((sum: number, doc: any) => sum + Number(doc.data().amount || 0), 0);
+        const balanceRef = firestore.collection('expenseBalances').doc(expenseId);
+        const balanceSnap = await transaction.get(balanceRef);
+        let current: number;
+        if (balanceSnap.exists) {
+          current = Number(balanceSnap.data()?.currentAmount ?? expenseSnap.data()?.amount ?? 0);
+        } else {
+          const adjustmentSnaps = await transaction.get(firestore.collection('expenseAdjustments').where('expenseId', '==', expenseId));
+          current = Number(expenseSnap.data()?.amount || 0) + adjustmentSnaps.docs.reduce((sum: number, doc: any) => sum + Number(doc.data().amount || 0), 0);
+        }
         const corrected = Math.round((current + amount + Number.EPSILON) * 100) / 100;
         if (corrected < 0) { const error: any = new Error('Expense adjustments cannot reduce the expense below GH₵0.00.'); error.code = 'INVALID_FINANCIAL_VALUE'; throw error; }
         const adjustment: ExpenseAdjustment = { id, expenseId, amount, date: input.date, reason: input.reason.trim(), paymentMethod: input.paymentMethod as any, reference: input.reference?.trim() || undefined, notes: input.notes?.trim() || undefined, recordedAt: now, actor: adminUsername, idempotencyKey: input.idempotencyKey };
         const audit = this.buildAuditLog('Expense Adjusted', adminUsername, 'expense', expenseId, 'Recorded expense adjustment of GH₵' + amount.toFixed(2) + ': ' + adjustment.reason);
         transaction.set(adjustmentRef, sanitizeForFirestore(adjustment));
+        transaction.set(balanceRef, sanitizeForFirestore({ expenseId, currentAmount: corrected, updatedAt: now }));
         transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
         return adjustment;
       });
@@ -3404,14 +3417,23 @@ export class Database {
     if (existing.exists) return existing.data() as ExpenseAdjustment;
     const expense = await db.collection('expenses').doc(expenseId).get();
     if (!expense.exists) { const error: any = new Error('Expense not found.'); error.code = 'RECORD_NOT_FOUND'; throw error; }
-    const prior = await db.collection('expenseAdjustments').get();
-    const current = Number(expense.data()?.amount || 0) + prior.docs
-      .map((doc: any) => doc.data() as ExpenseAdjustment)
-      .filter((item: ExpenseAdjustment) => item.expenseId === expenseId)
-      .reduce((sum: number, item: ExpenseAdjustment) => sum + Number(item.amount || 0), 0);
-    if (current + amount < -0.000001) { const error: any = new Error('Expense adjustments cannot reduce the expense below GH₵0.00.'); error.code = 'INVALID_FINANCIAL_VALUE'; throw error; }
+    const balanceRef = db.collection('expenseBalances').doc(expenseId);
+    const balanceSnap = await balanceRef.get();
+    let current: number;
+    if (balanceSnap.exists) {
+      current = Number(balanceSnap.data()?.currentAmount ?? expense.data()?.amount ?? 0);
+    } else {
+      const prior = await db.collection('expenseAdjustments').get();
+      current = Number(expense.data()?.amount || 0) + prior.docs
+        .map((doc: any) => doc.data() as ExpenseAdjustment)
+        .filter((item: ExpenseAdjustment) => item.expenseId === expenseId)
+        .reduce((sum: number, item: ExpenseAdjustment) => sum + Number(item.amount || 0), 0);
+    }
+    const corrected = Math.round((current + amount + Number.EPSILON) * 100) / 100;
+    if (corrected < 0) { const error: any = new Error('Expense adjustments cannot reduce the expense below GH₵0.00.'); error.code = 'INVALID_FINANCIAL_VALUE'; throw error; }
     const adjustment: ExpenseAdjustment = { id, expenseId, amount, date: input.date, reason: input.reason.trim(), paymentMethod: input.paymentMethod as any, reference: input.reference?.trim() || undefined, notes: input.notes?.trim() || undefined, recordedAt: now, actor: adminUsername, idempotencyKey: input.idempotencyKey };
     await adjustmentRef.set(sanitizeForFirestore(adjustment));
+    await balanceRef.set(sanitizeForFirestore({ expenseId, currentAmount: corrected, updatedAt: now }));
     await this.addAuditLog('Expense Adjusted', adminUsername, 'expense', expenseId, 'Recorded expense adjustment of GH₵' + amount.toFixed(2) + ': ' + adjustment.reason);
     return adjustment;
   }
