@@ -490,6 +490,28 @@ async function main() {
       'expense history must not be deletable'
     );
     assert.equal((await database.getExpenseById(expense.id))?.amount, 20.5, 'rejected expense changes must preserve original values');
+    const expenseAdjustment = await database.createExpenseAdjustment(expense.id, {
+      amount: -5, date: '2026-12-18', reason: 'Supplier refunded part of the purchase',
+      paymentMethod: 'Bank Transfer', reference: 'SUPPLIER-REFUND-01', idempotencyKey: 'expense-adjustment-001'
+    }, 'ci-test');
+    const expenseAdjustmentRetry = await database.createExpenseAdjustment(expense.id, {
+      amount: -5, date: '2026-12-18', reason: 'Supplier refunded part of the purchase',
+      paymentMethod: 'Bank Transfer', reference: 'SUPPLIER-REFUND-01', idempotencyKey: 'expense-adjustment-001'
+    }, 'ci-test');
+    assert.equal(expenseAdjustmentRetry.id, expenseAdjustment.id, 'expense correction retries must be idempotent');
+    assert.equal((await database.getExpenseById(expense.id))?.adjustedAmount, 15.5,
+      'expense read models must expose the net amount without changing the original record');
+    await assert.rejects(
+      () => database.createExpenseAdjustment(expense.id, {
+        amount: -30, date: '2026-12-18', reason: 'Invalid over-reversal',
+        paymentMethod: 'Cash', idempotencyKey: 'expense-adjustment-too-large'
+      }, 'ci-test'),
+      (error: any) => error?.code === 'INVALID_FINANCIAL_VALUE',
+      'expense corrections must not reduce the net expense below zero'
+    );
+    assert.ok((await database.getFinancialTransactions()).some(item => item.id === expenseAdjustment.id && item.amount === 5),
+      'expense reductions must appear as positive adjustment transactions');
+
 
     await assert.rejects(
       () => database.deleteBooking(booking.id, 'ci-test'),
@@ -800,7 +822,7 @@ async function main() {
     for (const action of ['Service Added', 'Service Updated', 'Service Deleted', 'Settings Updated', 'Currency Converted', 'Conversion History Clear Batch', 'Conversion History Cleared']) {
       assert.ok(auditLogs.some(log => log.action === action), 'missing transactional audit record: ' + action);
     }
-    for (const action of ['Booking Created', 'Booking Updated', 'Booking Deleted', 'Payment Recorded', 'Refund Recorded', 'Expense Created', 'Inquiry Status Changed', 'Inquiry Deleted', 'Client Profile Updated', 'Admin Login', 'Password Changed', 'Revoke All Sessions', 'Admin Password Reset']) {
+    for (const action of ['Booking Created', 'Booking Updated', 'Booking Deleted', 'Payment Recorded', 'Refund Recorded', 'Expense Created', 'Expense Adjusted', 'Inquiry Status Changed', 'Inquiry Deleted', 'Client Profile Updated', 'Admin Login', 'Password Changed', 'Revoke All Sessions', 'Admin Password Reset']) {
       assert.ok(auditLogs.some(log => log.action === action), 'missing transactional audit record: ' + action);
     }
 
