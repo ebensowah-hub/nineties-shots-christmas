@@ -199,6 +199,19 @@ export function validateImageBuffer(buffer: Buffer, claimedMime?: string): Valid
  * Cloud name, API key, and API secret are read strictly from server-side environment variables.
  * Credentials are never hardcoded and never exposed to the client.
  */
+export function getCloudinaryPortfolioFolder(): string {
+  const configured = process.env.CLOUDINARY_PORTFOLIO_FOLDER?.trim() || 'nineties-shots/portfolio';
+  const segments = configured.split('/');
+  if (
+    configured.startsWith('/') ||
+    configured.endsWith('/') ||
+    segments.some((segment) => !/^[A-Za-z0-9_-]+$/.test(segment))
+  ) {
+    throw new Error('CLOUDINARY_PORTFOLIO_FOLDER must be a relative folder path containing only letters, numbers, underscores, and hyphens.');
+  }
+  return configured;
+}
+
 export function getCloudinaryConfig(): {
   cloudName: string;
   apiKey: string;
@@ -213,6 +226,27 @@ export function getCloudinaryConfig(): {
   return { cloudName, apiKey, apiSecret, isConfigured };
 }
 
+/** Extract only an image public ID directly inside the configured Cloudinary folder. */
+export function getManagedCloudinaryPublicId(imageUrl: string, cloudName: string, folder: string): string | null {
+  try {
+    const parsed = new URL(imageUrl);
+    if (parsed.protocol !== 'https:' || parsed.hostname !== 'res.cloudinary.com') return null;
+    const segments = parsed.pathname.split('/').filter(Boolean);
+    if (segments[0] !== cloudName || segments[1] !== 'image' || segments[2] !== 'upload') return null;
+
+    let publicPath = segments.slice(3);
+    if (publicPath[0] && /^v\\d+$/.test(publicPath[0])) publicPath = publicPath.slice(1);
+    if (publicPath.length < 2) return null;
+
+    const publicId = publicPath.join('/').replace(/\\.[A-Za-z0-9]+$/, '');
+    if (!publicId.startsWith(folder + '/')) return null;
+    const relativeId = publicId.slice(folder.length + 1);
+    if (!relativeId || relativeId.split('/').some((part) => !part || part === '.' || part === '..')) return null;
+    return publicId;
+  } catch {
+    return null;
+  }
+}
 /**
  * Computes a SHA-1 signature according to the official Cloudinary REST API specification.
  * Serializes alphabetically sorted parameters into key1=val1&key2=val2, appends the API secret,
@@ -245,7 +279,7 @@ export async function checkStorageStatus(): Promise<{
   bucketName?: string;
 }> {
   const { cloudName, isConfigured } = getCloudinaryConfig();
-  const folder = 'nineties-shots/portfolio';
+  const folder = getCloudinaryPortfolioFolder();
 
   if (isConfigured) {
     return {
@@ -275,7 +309,7 @@ export async function checkStorageStatus(): Promise<{
 
 /**
  * Uploads an authenticated image to Cloudinary using a SERVER-SIDE signed upload.
- * Stores portfolio images under 'nineties-shots/portfolio' and returns the secure HTTPS URL.
+ * Stores portfolio images under the environment-specific CLOUDINARY_PORTFOLIO_FOLDER and returns the secure HTTPS URL.
  * Local filesystem fallback is strictly disabled in production Cloud Run to prevent media loss.
  */
 export async function uploadPortfolioImage(
@@ -369,12 +403,15 @@ export async function deleteStorageImage(imageUrl?: string | null): Promise<bool
     if (!isConfigured) return false;
 
     try {
-      // Cloudinary URL structure:
-      // https://res.cloudinary.com/<cloud>/image/upload/(v<version>/)?(nineties-shots/portfolio/[^.]+)
-      const match = imageUrl.match(/\/image\/upload\/(?:v\d+\/)?([^\.]+)/);
-      if (!match || !match[1]) return false;
+      // Only delete assets belonging to this cloud and this environment's configured folder.
+      // Transformed URLs are intentionally refused; store the original upload URL.
+      const folder = getCloudinaryPortfolioFolder();
+      const publicId = getManagedCloudinaryPublicId(imageUrl, cloudName, folder);
+      if (!publicId) {
+        console.warn('[Storage] Refusing Cloudinary deletion outside configured portfolio folder.');
+        return false;
+      }
 
-      const publicId = decodeURIComponent(match[1]);
       const timestamp = Math.floor(Date.now() / 1000);
       const signature = generateCloudinarySignature(
         {
