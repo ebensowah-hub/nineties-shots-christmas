@@ -43,6 +43,7 @@ import { siteConfig as defaultSiteConfig } from '../data/siteConfig';
 export interface StoredAdminUser extends AdminUser {
   passwordHash: string;
   mustChangePassword?: boolean;
+  sessionVersion?: number;
 }
 
 export interface Session {
@@ -51,6 +52,7 @@ export interface Session {
   username: string;
   createdAt: string;
   expiresAt: string;
+  sessionVersion?: number;
 }
 
 export interface DatabaseSchema {
