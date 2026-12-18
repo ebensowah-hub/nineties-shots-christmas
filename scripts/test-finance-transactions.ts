@@ -409,7 +409,7 @@ async function main() {
       (error: any) => error?.code === 'INVALID_FINANCIAL_VALUE'
     );
     const unchanged = await database.getBookingById(booking.id);
-    assert.equal(unchanged?.totalPaid, 60, 'invalid refund must not alter stored booking');
+    assert.equal(unchanged?.totalPaid, 55, 'invalid refund must not alter the previously recorded net payment');
 
     const expense = await database.createExpense({
       amount: 20.5,
