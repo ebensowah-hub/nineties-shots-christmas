@@ -3307,14 +3307,16 @@ export class Database {
   // ==================== FINANCIAL CALCULATIONS & ANALYTICS ====================
   public async getFinanceOverview(timeRange: string = 'all', customStart?: string, customEnd?: string): Promise<FinanceOverviewStats> {
     const db = this.getDB();
-    const [bookingSnaps, expenseSnaps, eventSnaps] = await Promise.all([
+    const [bookingSnaps, expenseSnaps, eventSnaps, adjustmentSnaps] = await Promise.all([
       db.collection('bookings').get(),
       db.collection('expenses').get(),
-      db.collection('financialEvents').get()
+      db.collection('financialEvents').get(),
+      db.collection('expenseAdjustments').get()
     ]);
     const bookings = bookingSnaps.docs.map((doc: any) => doc.data() as Booking);
     const expenses = expenseSnaps.docs.map((doc: any) => doc.data() as Expense);
     const events = eventSnaps.docs.map((doc: any) => doc.data() as FinancialEvent);
+    const expenseAdjustments = adjustmentSnaps.docs.map((doc: any) => doc.data() as ExpenseAdjustment);
     const eventsByBooking = new Set(events.map(event => event.bookingId).filter(Boolean));
     const { startDate, endDate } = resolveDateFilter(timeRange, customStart, customEnd);
     const isAllTime = !startDate && !endDate;
@@ -3404,6 +3406,12 @@ export class Database {
       if (date.startsWith(yearKey)) expensesThisYear += amount;
       if (isDateInRange(date, startDate, endDate)) totalExpenses += amount;
     }
+    for (const adjustment of expenseAdjustments) {
+      const amount = Number(adjustment.amount || 0);
+      if (adjustment.date.startsWith(monthKey)) expensesThisMonth += amount;
+      if (adjustment.date.startsWith(yearKey)) expensesThisYear += amount;
+      if (isDateInRange(adjustment.date, startDate, endDate)) totalExpenses += amount;
+    }
 
     totalRevenue = Math.round(totalRevenue * 100) / 100;
     totalExpenses = Math.round(totalExpenses * 100) / 100;
@@ -3437,14 +3445,16 @@ export class Database {
 
   public async getFinanceAnalytics(timeRange: string = 'this_year', customStart?: string, customEnd?: string): Promise<FinanceAnalyticsData> {
     const db = this.getDB();
-    const [bookingSnaps, expenseSnaps, eventSnaps] = await Promise.all([
+    const [bookingSnaps, expenseSnaps, eventSnaps, adjustmentSnaps] = await Promise.all([
       db.collection('bookings').get(),
       db.collection('expenses').get(),
-      db.collection('financialEvents').get()
+      db.collection('financialEvents').get(),
+      db.collection('expenseAdjustments').get()
     ]);
     const bookings = bookingSnaps.docs.map((doc: any) => doc.data() as Booking);
     const expenses = expenseSnaps.docs.map((doc: any) => doc.data() as Expense);
     const events = eventSnaps.docs.map((doc: any) => doc.data() as FinancialEvent);
+    const expenseAdjustments = adjustmentSnaps.docs.map((doc: any) => doc.data() as ExpenseAdjustment);
     const eventsByBooking = new Set(events.map(event => event.bookingId).filter(Boolean));
     const { startDate, endDate } = resolveDateFilter(timeRange, customStart, customEnd);
     const allTime = !startDate && !endDate;
@@ -3483,7 +3493,8 @@ export class Database {
       .reduce((sum, entry) => sum + (entry.eventType === 'refund' ? -entry.amount : entry.amount), 0);
     const datedExpenses = (date: string) => expenses
       .filter(expense => (expense.date || expense.createdAt?.split('T')[0] || '') === date)
-      .reduce((sum, expense) => sum + Number(expense.amount || 0), 0);
+      .reduce((sum, expense) => sum + Number(expense.amount || 0), 0)
+      + expenseAdjustments.filter(item => item.date === date).reduce((sum, item) => sum + Number(item.amount || 0), 0);
 
     const monthlyRevenue: FinanceAnalyticsData['monthlyRevenue'] = [];
     for (let i = 5; i >= 0; i--) {
@@ -3492,7 +3503,8 @@ export class Database {
       const revenue = cashEntries.filter(entry => entry.date.startsWith(key) && (entry.eventType === 'payment' || entry.eventType === 'refund'))
         .reduce((sum, entry) => sum + (entry.eventType === 'refund' ? -entry.amount : entry.amount), 0);
       const monthExpense = expenses.filter(expense => (expense.date || expense.createdAt?.split('T')[0] || '').startsWith(key))
-        .reduce((sum, expense) => sum + Number(expense.amount || 0), 0);
+        .reduce((sum, expense) => sum + Number(expense.amount || 0), 0)
+        + expenseAdjustments.filter(item => item.date.startsWith(key)).reduce((sum, item) => sum + Number(item.amount || 0), 0);
       monthlyRevenue.push({
         month: key, monthLabel: `${monthNames[d.getMonth()]} ${d.getFullYear()}`,
         revenue: Math.round(revenue * 100) / 100,
@@ -3516,7 +3528,8 @@ export class Database {
       const revenue = cashEntries.filter(entry => entry.date.startsWith(key) && (entry.eventType === 'payment' || entry.eventType === 'refund'))
         .reduce((sum, entry) => sum + (entry.eventType === 'refund' ? -entry.amount : entry.amount), 0);
       const expense = expenses.filter(item => (item.date || item.createdAt?.split('T')[0] || '').startsWith(key))
-        .reduce((sum, item) => sum + Number(item.amount || 0), 0);
+        .reduce((sum, item) => sum + Number(item.amount || 0), 0)
+        + expenseAdjustments.filter(item => item.date.startsWith(key)).reduce((sum, item) => sum + Number(item.amount || 0), 0);
       revenueOverTime.push({
         date: `${monthNames[month]} ${year}`,
         revenue: Math.round(revenue * 100) / 100,
@@ -3588,6 +3601,14 @@ export class Database {
       categoryMap[category].count += 1;
       totalCatExpense += amount;
     }
+    for (const adjustment of expenseAdjustments) {
+      if (!isDateInRange(adjustment.date, startDate, endDate)) continue;
+      const category = expenses.find(item => item.id === adjustment.expenseId)?.category || 'Other';
+      const amount = Number(adjustment.amount || 0);
+      if (!categoryMap[category]) categoryMap[category] = { amount: 0, count: 0 };
+      categoryMap[category].amount += amount;
+      totalCatExpense += amount;
+    }
     const expensesByCategory: FinanceAnalyticsData['expensesByCategory'] = Object.entries(categoryMap)
       .map(([category, data]) => ({
         category, amount: Math.round(data.amount * 100) / 100, count: data.count,
@@ -3643,14 +3664,16 @@ export class Database {
     limit?: number;
   }): Promise<FinancialTransaction[]> {
     const db = this.getDB();
-    const [bookingSnaps, expenseSnaps, eventSnaps] = await Promise.all([
+    const [bookingSnaps, expenseSnaps, eventSnaps, adjustmentSnaps] = await Promise.all([
       db.collection('bookings').get(),
       db.collection('expenses').get(),
-      db.collection('financialEvents').get()
+      db.collection('financialEvents').get(),
+      db.collection('expenseAdjustments').get()
     ]);
     const bookings = bookingSnaps.docs.map((doc: any) => doc.data() as Booking);
     const expenses = expenseSnaps.docs.map((doc: any) => doc.data() as Expense);
     const events = eventSnaps.docs.map((doc: any) => doc.data() as FinancialEvent);
+    const expenseAdjustments = adjustmentSnaps.docs.map((doc: any) => doc.data() as ExpenseAdjustment);
     const eventsByBooking = new Set(events.map(event => event.bookingId).filter(Boolean));
     const transactions: FinancialTransaction[] = [];
 
@@ -3727,6 +3750,24 @@ export class Database {
         paymentMethod: expense.paymentMethod || 'Unspecified',
         notes: [expense.receiptRef ? 'Receipt: ' + expense.receiptRef : '', expense.notes || ''].filter(Boolean).join(' · ') || undefined,
         expenseId: expense.id
+      });
+    }
+
+    for (const adjustment of expenseAdjustments) {
+      const original = expenses.find(item => item.id === adjustment.expenseId);
+      transactions.push({
+        id: adjustment.id,
+        date: adjustment.date,
+        type: 'expense',
+        typeLabel: 'Expense Adjustment',
+        title: 'Expense correction — ' + (original?.description || adjustment.reason),
+        clientOrPayee: original?.description || 'Business expense',
+        serviceOrCategory: original?.category || 'Other',
+        amount: -Number(adjustment.amount || 0),
+        status: 'Completed',
+        paymentMethod: adjustment.paymentMethod,
+        notes: [adjustment.reason, adjustment.reference ? 'Reference: ' + adjustment.reference : '', adjustment.notes || '', 'Recorded by ' + adjustment.actor].filter(Boolean).join(' · '),
+        expenseId: adjustment.expenseId
       });
     }
 
