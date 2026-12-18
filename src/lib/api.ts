@@ -607,11 +607,11 @@ export async function clearConversionHistory(): Promise<void> {
 
 export async function recordBookingPayment(id: string, input: {
   amount: number; component: 'deposit' | 'additional_payment' | 'final_payment';
-  eventDate: string; paymentMethod: string; reference?: string; notes?: string;
+  eventDate: string; paymentMethod: string; reference?: string; notes?: string; idempotencyKey?: string;
 }): Promise<any> {
   const res = await fetch(`/api/admin/bookings/${encodeURIComponent(id)}/payments`, {
     method: 'POST', headers: getAuthHeaders(),
-    body: JSON.stringify({ ...input, idempotencyKey: crypto.randomUUID() })
+    body: JSON.stringify({ ...input, idempotencyKey: input.idempotencyKey || crypto.randomUUID() })
   });
   const data = await res.json().catch(() => ({ error: 'Failed to record payment' }));
   if (!res.ok) throw new Error(data.message || data.error || 'Failed to record payment');
@@ -619,11 +619,11 @@ export async function recordBookingPayment(id: string, input: {
 }
 
 export async function recordBookingRefund(id: string, input: {
-  amount: number; eventDate: string; paymentMethod: string; reference?: string; notes?: string;
+  amount: number; eventDate: string; paymentMethod: string; reference?: string; notes?: string; idempotencyKey?: string;
 }): Promise<any> {
   const res = await fetch(`/api/admin/bookings/${encodeURIComponent(id)}/refunds`, {
     method: 'POST', headers: getAuthHeaders(),
-    body: JSON.stringify({ ...input, idempotencyKey: crypto.randomUUID() })
+    body: JSON.stringify({ ...input, idempotencyKey: input.idempotencyKey || crypto.randomUUID() })
   });
   const data = await res.json().catch(() => ({ error: 'Failed to record refund' }));
   if (!res.ok) throw new Error(data.message || data.error || 'Failed to record refund');
