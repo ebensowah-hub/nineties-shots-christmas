@@ -983,7 +983,7 @@ export const AdminFinance: React.FC<AdminFinanceProps> = ({ bookings, onRefreshA
                     <th className="p-4">Payment Method</th>
                     <th className="p-4">Receipt / Notes</th>
                     <th className="p-4 text-right">Amount (GH₵)</th>
-                    <th className="p-4 text-center">Record Status</th>
+                    <th className="p-4 text-center">Correction</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-neutral-900">
