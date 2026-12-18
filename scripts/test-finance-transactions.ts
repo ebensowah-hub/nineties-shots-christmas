@@ -560,6 +560,24 @@ async function main() {
     );
     assert.ok((await database.getFinancialTransactions()).some(item => item.id === expenseAdjustment.id && item.amount === 5),
       'expense reductions must appear as positive adjustment transactions');
+    const concurrentExpense = await database.createExpense({
+      date: '2026-12-19', category: 'Equipment', amount: 20,
+      description: 'Concurrent correction integrity fixture', paymentMethod: 'Cash'
+    }, 'ci-test');
+    const concurrentAdjustments = await Promise.allSettled([
+      database.createExpenseAdjustment(concurrentExpense.id, {
+        amount: -15, date: '2026-12-19', reason: 'Concurrent correction A',
+        paymentMethod: 'Cash', idempotencyKey: 'expense-concurrent-a'
+      }, 'ci-test'),
+      database.createExpenseAdjustment(concurrentExpense.id, {
+        amount: -10, date: '2026-12-19', reason: 'Concurrent correction B',
+        paymentMethod: 'Cash', idempotencyKey: 'expense-concurrent-b'
+      }, 'ci-test')
+    ]);
+    assert.equal(concurrentAdjustments.filter(item => item.status === 'fulfilled').length, 1,
+      'concurrent expense corrections must serialize against the current balance');
+    assert.ok((await database.getExpenseById(concurrentExpense.id))!.adjustedAmount! >= 0,
+      'concurrent corrections must never create a negative expense balance');
     const expenseCorrectionDay = await database.getFinanceOverview('custom', '2026-12-18', '2026-12-18');
     assert.equal(expenseCorrectionDay.totalExpenses, -5,
       'expense corrections must affect cash reporting on the correction date, not the original expense date');
