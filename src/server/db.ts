@@ -1851,6 +1851,40 @@ export class Database {
   }
 
 
+  private buildLegacyOpeningEvents(booking: Booking, recordedAt: string): FinancialEvent[] {
+    const base = {
+      bookingId: booking.id, bookingReference: booking.bookingReference, clientId: booking.clientId,
+      currency: 'GHS' as const, recordedAt, paymentMethod: 'Unspecified (legacy)' as const,
+      actor: 'system-migration', legacyDateUnknown: true
+    };
+    const result: FinancialEvent[] = [];
+    const components: Array<{ field: 'depositAmount' | 'additionalPayment' | 'finalPayment'; component: 'deposit' | 'additional_payment' | 'final_payment' }> = [
+      { field: 'depositAmount', component: 'deposit' },
+      { field: 'additionalPayment', component: 'additional_payment' },
+      { field: 'finalPayment', component: 'final_payment' }
+    ];
+    for (const item of components) {
+      const amount = Number(booking[item.field] || 0);
+      if (amount <= 0) continue;
+      result.push({
+        ...base, id: 'legacy-' + item.component + '-' + booking.id,
+        eventType: 'opening_balance', component: item.component, amount,
+        idempotencyKey: 'legacy-opening:' + booking.id + ':' + item.component,
+        notes: 'Imported legacy gross payment component. Original payment date and method were not recorded.'
+      });
+    }
+    const refund = Number(booking.refundAmount || 0);
+    if (refund > 0) {
+      result.push({
+        ...base, id: 'legacy-refund-' + booking.id,
+        eventType: 'refund', amount: refund,
+        idempotencyKey: 'legacy-opening:' + booking.id + ':refund',
+        notes: 'Imported legacy refund total. Original refund date and method were not recorded.'
+      });
+    }
+    return result;
+  }
+
   // ==================== APPEND-ONLY PAYMENT / REFUND LEDGER ====================
   public async recordBookingPayment(
     bookingId: string,
@@ -1879,6 +1913,8 @@ export class Database {
           throw error;
         }
         const booking = bookingSnap.data() as Booking;
+        const priorEvents = await transaction.get(firestore.collection('financialEvents').where('bookingId', '==', bookingId).limit(1));
+        const legacyOpeningEvents = priorEvents.empty ? this.buildLegacyOpeningEvents(booking, now) : [];
         const componentField = input.component === 'deposit' ? 'depositAmount' : input.component === 'additional_payment' ? 'additionalPayment' : 'finalPayment';
         const updatedComponent = roundNonNegativeMoney(Number(booking[componentField] || 0) + amount, 'Payment total');
         const collected = roundNonNegativeMoney(Number(booking.depositAmount || 0) + Number(booking.additionalPayment || 0) + Number(booking.finalPayment || 0) + amount, 'Collected total');
@@ -1893,6 +1929,7 @@ export class Database {
         }
         const event: FinancialEvent = { id, bookingId, bookingReference: booking.bookingReference, clientId: booking.clientId, eventType: 'payment', component: input.component, amount, currency: 'GHS', eventDate: input.eventDate, recordedAt: now, paymentMethod: input.paymentMethod as any, reference: input.reference?.trim() || undefined, notes: input.notes?.trim() || undefined, actor: adminUsername, idempotencyKey: input.idempotencyKey };
         const audit = this.buildAuditLog('Payment Recorded', adminUsername, 'finance', id, 'Recorded GH₵' + amount.toFixed(2) + ' payment for ' + booking.bookingReference);
+        for (const legacyEvent of legacyOpeningEvents) transaction.set(firestore.collection('financialEvents').doc(legacyEvent.id), sanitizeForFirestore(legacyEvent));
         transaction.set(eventRef, sanitizeForFirestore(event));
         transaction.update(bookingRef, { [componentField]: updatedComponent, totalPaid, flaggedOverpayment: Number(booking.quoteAmount || 0) > 0 && totalPaid > Number(booking.quoteAmount || 0), paymentStatus: derivePaymentStatus(Number(booking.quoteAmount || 0), collected, refunded, input.component === 'deposit' ? updatedComponent : Number(booking.depositAmount || 0)), updatedAt: now });
         if (clientRef && clientSnap) transaction.update(clientRef, { totalRevenue: Math.round((Number(clientSnap.data()?.totalRevenue || 0) + amount + Number.EPSILON) * 100) / 100, updatedAt: now });
@@ -1907,11 +1944,14 @@ export class Database {
     const bookingSnap = await bookingRef.get();
     if (!bookingSnap.exists) { const error: any = new Error('Booking not found.'); error.code = 'RECORD_NOT_FOUND'; throw error; }
     const booking = bookingSnap.data() as Booking;
+    const priorEvents = await db.collection('financialEvents').where('bookingId', '==', bookingId).limit(1).get();
+    const legacyOpeningEvents = priorEvents.empty ? this.buildLegacyOpeningEvents(booking, now) : [];
     const componentField = input.component === 'deposit' ? 'depositAmount' : input.component === 'additional_payment' ? 'additionalPayment' : 'finalPayment';
     const collected = roundNonNegativeMoney(Number(booking.depositAmount || 0) + Number(booking.additionalPayment || 0) + Number(booking.finalPayment || 0) + amount, 'Collected total');
     const refunded = Number(booking.refundAmount || 0);
     const totalPaid = Math.max(0, Math.round((collected - refunded + Number.EPSILON) * 100) / 100);
     const event: FinancialEvent = { id, bookingId, bookingReference: booking.bookingReference, clientId: booking.clientId, eventType: 'payment', component: input.component, amount, currency: 'GHS', eventDate: input.eventDate, recordedAt: now, paymentMethod: input.paymentMethod as any, reference: input.reference?.trim() || undefined, notes: input.notes?.trim() || undefined, actor: adminUsername, idempotencyKey: input.idempotencyKey };
+    for (const legacyEvent of legacyOpeningEvents) await db.collection('financialEvents').doc(legacyEvent.id).set(sanitizeForFirestore(legacyEvent));
     await eventRef.set(sanitizeForFirestore(event));
     await bookingRef.update({ [componentField]: roundNonNegativeMoney(Number(booking[componentField] || 0) + amount, 'Payment total'), totalPaid, flaggedOverpayment: Number(booking.quoteAmount || 0) > 0 && totalPaid > Number(booking.quoteAmount || 0), paymentStatus: derivePaymentStatus(Number(booking.quoteAmount || 0), collected, refunded, amount), updatedAt: now });
     if (booking.clientId) { const clientRef = db.collection('clients').doc(booking.clientId); const clientSnap = await clientRef.get(); if (clientSnap.exists) await clientRef.update({ totalRevenue: Math.round((Number(clientSnap.data()?.totalRevenue || 0) + amount + Number.EPSILON) * 100) / 100, updatedAt: now }); }
@@ -1942,6 +1982,8 @@ export class Database {
         const bookingSnap = await transaction.get(bookingRef);
         if (!bookingSnap.exists) { const error: any = new Error('Booking not found.'); error.code = 'RECORD_NOT_FOUND'; throw error; }
         const booking = bookingSnap.data() as Booking;
+        const priorEvents = await transaction.get(firestore.collection('financialEvents').where('bookingId', '==', bookingId).limit(1));
+        const legacyOpeningEvents = priorEvents.empty ? this.buildLegacyOpeningEvents(booking, now) : [];
         const gross = Number(booking.depositAmount || 0) + Number(booking.additionalPayment || 0) + Number(booking.finalPayment || 0);
         const alreadyRefunded = Number(booking.refundAmount || 0);
         if (amount > gross - alreadyRefunded + 0.000001) { const error: any = new Error('Refund cannot exceed the remaining amount collected.'); error.code = 'INVALID_FINANCIAL_VALUE'; throw error; }
@@ -1950,6 +1992,7 @@ export class Database {
         const clientSnap = clientRef ? await transaction.get(clientRef) : null;
         const event: FinancialEvent = { id, bookingId, bookingReference: booking.bookingReference, clientId: booking.clientId, eventType: 'refund', amount, currency: 'GHS', eventDate: input.eventDate, recordedAt: now, paymentMethod: input.paymentMethod as any, reference: input.reference?.trim() || undefined, notes: input.notes?.trim() || undefined, actor: adminUsername, idempotencyKey: input.idempotencyKey };
         const audit = this.buildAuditLog('Refund Recorded', adminUsername, 'finance', id, 'Recorded GH₵' + amount.toFixed(2) + ' refund for ' + booking.bookingReference);
+        for (const legacyEvent of legacyOpeningEvents) transaction.set(firestore.collection('financialEvents').doc(legacyEvent.id), sanitizeForFirestore(legacyEvent));
         transaction.set(eventRef, sanitizeForFirestore(event));
         transaction.update(bookingRef, { refundAmount: Math.round((alreadyRefunded + amount + Number.EPSILON) * 100) / 100, totalPaid, paymentStatus: derivePaymentStatus(Number(booking.quoteAmount || 0), gross, alreadyRefunded + amount, Number(booking.depositAmount || 0)), updatedAt: now });
         if (clientRef && clientSnap?.exists) transaction.update(clientRef, { totalRevenue: Math.max(0, Math.round((Number(clientSnap.data()?.totalRevenue || 0) - amount + Number.EPSILON) * 100) / 100), updatedAt: now });
@@ -1964,6 +2007,8 @@ export class Database {
     const snap = await bookingRef.get();
     if (!snap.exists) { const error: any = new Error('Booking not found.'); error.code = 'RECORD_NOT_FOUND'; throw error; }
     const booking = snap.data() as Booking;
+    const priorEvents = await db.collection('financialEvents').where('bookingId', '==', bookingId).limit(1).get();
+    const legacyOpeningEvents = priorEvents.empty ? this.buildLegacyOpeningEvents(booking, now) : [];
     const gross = Number(booking.depositAmount || 0) + Number(booking.additionalPayment || 0) + Number(booking.finalPayment || 0);
     const alreadyRefunded = Number(booking.refundAmount || 0);
     if (amount > gross - alreadyRefunded + 0.000001) { const error: any = new Error('Refund cannot exceed the remaining amount collected.'); error.code = 'INVALID_FINANCIAL_VALUE'; throw error; }
