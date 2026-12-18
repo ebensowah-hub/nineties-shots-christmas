@@ -720,8 +720,8 @@ export const AdminBookings: React.FC<AdminBookingsProps> = ({
                     const payload = { amount: Number(eventAmount), eventDate, paymentMethod: eventMethod, reference: eventReference || undefined, notes: eventNotes || undefined };
                     if (eventKind === 'payment') await recordBookingPayment(selectedBooking.id, { ...payload, component: eventComponent, idempotencyKey: eventIdempotencyKey });
                     else await recordBookingRefund(selectedBooking.id, { ...payload, idempotencyKey: eventIdempotencyKey });
-                    setEventIdempotencyKey(crypto.randomUUID());
                     await onUpdateBooking(selectedBooking.id, { bookingStatus: selectedBooking.bookingStatus });
+                    setEventIdempotencyKey(crypto.randomUUID());
                     setEventAmount(''); setEventReference(''); setEventNotes('');
                   } catch (err: any) { window.alert(err.message || 'Unable to record financial event.'); }
                   finally { setActionLoading(false); }
