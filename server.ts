@@ -48,6 +48,10 @@ function sendOperationError(res: Response, err: any, fallbackMessage: string): v
     res.status(503).json({ error: 'STORAGE_UNAVAILABLE', message: 'Durable storage is temporarily unavailable. No financial changes were accepted.' });
     return;
   }
+  if (code === 'FINANCIAL_RECORD_LOCKED') {
+    res.status(409).json({ error: 'FINANCIAL_RECORD_LOCKED', message: err.message || 'Financial history is immutable. Record a payment, refund or adjustment instead.' });
+    return;
+  }
   if (code === 'INVALID_FINANCIAL_VALUE') {
     res.status(400).json({ error: 'VALIDATION_FAILED', message: err.message || 'Financial values are invalid.' });
     return;
@@ -765,6 +769,44 @@ async function startServer() {
       sendOperationError(res, err, 'Failed to update booking');
     }
   });
+
+
+  app.post('/api/admin/bookings/:id/payments', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const event = await db.recordBookingPayment(req.params.id, {
+        amount: req.body.amount,
+        component: req.body.component,
+        eventDate: req.body.eventDate,
+        paymentMethod: req.body.paymentMethod,
+        reference: req.body.reference,
+        notes: req.body.notes,
+        idempotencyKey: req.body.idempotencyKey
+      }, req.adminUser!.username);
+      res.status(201).json(event);
+    } catch (err) {
+      sendOperationError(res, err, 'Failed to record payment');
+    }
+  });
+
+  app.post('/api/admin/bookings/:id/refunds', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const event = await db.recordBookingRefund(req.params.id, {
+        amount: req.body.amount,
+        eventDate: req.body.eventDate,
+        paymentMethod: req.body.paymentMethod,
+        reference: req.body.reference,
+        notes: req.body.notes,
+        idempotencyKey: req.body.idempotencyKey
+      }, req.adminUser!.username);
+      res.status(201).json(event);
+    } catch (err) {
+      sendOperationError(res, err, 'Failed to record refund');
+    }
+  });
+
+  app.get('/api/admin/finance/events', requireAdminAuth, asyncRoute(async (_req: AuthenticatedRequest, res) => {
+    res.json(await db.getFinancialEvents());
+  }));
 
   app.delete('/api/admin/bookings/:id', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
     try {
