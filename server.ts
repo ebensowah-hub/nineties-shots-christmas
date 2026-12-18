@@ -738,6 +738,41 @@ async function startServer() {
     } catch (err) { sendOperationError(res, err, 'Failed to update booking'); }
   });
 
+  app.post('/api/admin/bookings/:id/payments', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const event = await db.recordBookingPayment(req.params.id, {
+        amount: req.body.amount, component: req.body.component, eventDate: req.body.eventDate,
+        paymentMethod: req.body.paymentMethod, reference: req.body.reference,
+        notes: req.body.notes, idempotencyKey: req.body.idempotencyKey
+      }, req.adminUser!.username);
+      res.status(201).json(event);
+    } catch (err) { sendOperationError(res, err, 'Failed to record payment'); }
+  });
+
+  app.post('/api/admin/bookings/:id/refunds', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const event = await db.recordBookingRefund(req.params.id, {
+        amount: req.body.amount, eventDate: req.body.eventDate, paymentMethod: req.body.paymentMethod,
+        reference: req.body.reference, notes: req.body.notes, idempotencyKey: req.body.idempotencyKey
+      }, req.adminUser!.username);
+      res.status(201).json(event);
+    } catch (err) { sendOperationError(res, err, 'Failed to record refund'); }
+  });
+
+  app.post('/api/admin/bookings/:id/payment-reversals', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const event = await db.recordBookingPaymentReversal(req.params.id, {
+        relatedEventId: req.body.relatedEventId, amount: req.body.amount,
+        eventDate: req.body.eventDate, reason: req.body.reason, idempotencyKey: req.body.idempotencyKey
+      }, req.adminUser!.username);
+      res.status(201).json(event);
+    } catch (err) { sendOperationError(res, err, 'Failed to reverse payment entry'); }
+  });
+
+  app.get('/api/admin/finance/events', requireAdminAuth, asyncRoute(async (_req: AuthenticatedRequest, res) => {
+    res.json(await db.getFinancialEvents());
+  }));
+
   app.delete('/api/admin/bookings/:id', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
     try {
       const success = await db.deleteBooking(req.params.id, req.adminUser!.username);
