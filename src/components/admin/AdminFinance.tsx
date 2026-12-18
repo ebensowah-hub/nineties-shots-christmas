@@ -934,7 +934,7 @@ export const AdminFinance: React.FC<AdminFinanceProps> = ({ bookings, onRefreshA
                     <th className="p-4">Payment Method</th>
                     <th className="p-4">Receipt / Notes</th>
                     <th className="p-4 text-right">Amount (GH₵)</th>
-                    <th className="p-4 text-center">Actions</th>
+                    <th className="p-4 text-center">Record Status</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-neutral-900">
@@ -966,20 +966,7 @@ export const AdminFinance: React.FC<AdminFinanceProps> = ({ bookings, onRefreshA
                         </td>
                         <td className="p-4 text-center whitespace-nowrap">
                           <div className="flex items-center justify-center gap-2">
-                            <button
-                              onClick={() => handleOpenEditExpense(expense)}
-                              className="p-1.5 text-neutral-400 hover:text-white hover:bg-neutral-800 transition-colors"
-                              title="Edit Expense"
-                            >
-                              <Edit2 className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              onClick={() => setDeletingExpenseId(expense.id)}
-                              className="p-1.5 text-neutral-400 hover:text-rose-400 hover:bg-rose-950/40 transition-colors"
-                              title="Delete Expense"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            <span className="text-[10px] uppercase text-neutral-500">Immutable</span>
                           </div>
                         </td>
                       </tr>
