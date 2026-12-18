@@ -420,6 +420,44 @@ async function main() {
     assert.deepEqual(refundDayTransactions.filter(item => item.bookingId === booking.id).map(item => item.id), [refund.id],
       'date filters must use the actual refund date rather than the booking date');
 
+
+    const reversalBooking = await database.createBooking({
+      clientName: 'Payment Reversal Client',
+      clientEmail: 'payment-reversal@example.invalid',
+      clientPhone: '+233200000079',
+      serviceTitle: 'Payment reversal test',
+      date: '2026-12-30',
+      quoteAmount: 100,
+      bookingStatus: 'Confirmed'
+    }, 'ci-test');
+    const reversiblePayment = await database.recordBookingPayment(reversalBooking.id, {
+      amount: 80, component: 'deposit', eventDate: '2026-12-30',
+      paymentMethod: 'Mobile Money', idempotencyKey: 'payment-reversal-source'
+    }, 'ci-test');
+    const paymentReversal = await database.recordBookingPaymentReversal(reversalBooking.id, {
+      relatedEventId: reversiblePayment.id, amount: 20, eventDate: '2026-12-30',
+      reason: 'Corrected a duplicate amount entered in error', idempotencyKey: 'payment-reversal-001'
+    }, 'ci-test');
+    const paymentReversalRetry = await database.recordBookingPaymentReversal(reversalBooking.id, {
+      relatedEventId: reversiblePayment.id, amount: 20, eventDate: '2026-12-30',
+      reason: 'Corrected a duplicate amount entered in error', idempotencyKey: 'payment-reversal-001'
+    }, 'ci-test');
+    assert.equal(paymentReversalRetry.id, paymentReversal.id, 'payment reversals must be idempotent');
+    assert.equal((await database.getBookingById(reversalBooking.id))?.totalPaid, 60,
+      'payment reversal must reduce booking net collections');
+    assert.equal((await database.getClients('payment-reversal@example.invalid'))[0].totalRevenue, 60,
+      'payment reversal must reduce client lifetime revenue');
+    await assert.rejects(
+      () => database.recordBookingPaymentReversal(reversalBooking.id, {
+        relatedEventId: reversiblePayment.id, amount: 70, eventDate: '2026-12-31',
+        reason: 'Attempt to reverse more than remains', idempotencyKey: 'payment-reversal-too-large'
+      }, 'ci-test'),
+      (error: any) => error?.code === 'INVALID_FINANCIAL_VALUE',
+      'reversals must not exceed the unreversed source payment'
+    );
+    assert.ok((await database.getFinancialTransactions()).some(item => item.id === paymentReversal.id && item.type === 'adjustment' && item.amount === -20),
+      'payment reversals must appear as distinct negative adjustment entries');
+
     const financeAnalytics = await database.getFinanceAnalytics('all');
     assert.equal(financeAnalytics.refundedTotal, 10, 'analytics must expose refunds separately');
     const grossComponents = financeAnalytics.incomeComponents.reduce((sum, component) => sum + component.value, 0);
@@ -850,7 +888,7 @@ async function main() {
     for (const action of ['Service Added', 'Service Updated', 'Service Deleted', 'Settings Updated', 'Currency Converted', 'Conversion History Clear Batch', 'Conversion History Cleared']) {
       assert.ok(auditLogs.some(log => log.action === action), 'missing transactional audit record: ' + action);
     }
-    for (const action of ['Booking Created', 'Booking Updated', 'Booking Deleted', 'Payment Recorded', 'Refund Recorded', 'Expense Created', 'Expense Adjusted', 'Inquiry Status Changed', 'Inquiry Deleted', 'Client Profile Updated', 'Admin Login', 'Password Changed', 'Revoke All Sessions', 'Admin Password Reset']) {
+    for (const action of ['Booking Created', 'Booking Updated', 'Booking Deleted', 'Payment Recorded', 'Refund Recorded', 'Payment Reversed', 'Expense Created', 'Expense Adjusted', 'Inquiry Status Changed', 'Inquiry Deleted', 'Client Profile Updated', 'Admin Login', 'Password Changed', 'Revoke All Sessions', 'Admin Password Reset']) {
       assert.ok(auditLogs.some(log => log.action === action), 'missing transactional audit record: ' + action);
     }
 
