@@ -2034,6 +2034,124 @@ export class Database {
     return event;
   }
 
+  public async recordBookingPaymentReversal(
+    bookingId: string,
+    input: { relatedEventId: string; amount: number; eventDate: string; reason: string; idempotencyKey: string },
+    adminUsername: string
+  ): Promise<FinancialEvent> {
+    const amount = roundNonNegativeMoney(input.amount, 'Reversal amount');
+    if (amount <= 0 || !input.relatedEventId || !isValidDateOnly(input.eventDate) ||
+      !String(input.reason || '').trim() || String(input.reason).length > 500 ||
+      String(input.idempotencyKey || '').trim().length < 8 || String(input.idempotencyKey || '').length > 128) {
+      const error: any = new Error('A positive reversal amount, original payment, valid date, reason and idempotency key are required.');
+      error.code = 'INVALID_FINANCIAL_VALUE';
+      throw error;
+    }
+    const id = 'fe_' + crypto.createHash('sha256').update(bookingId + ':payment_reversal:' + input.idempotencyKey).digest('hex').slice(0, 40);
+    const now = new Date().toISOString();
+    const db = this.getDB();
+    if (isStrictStorageMode()) {
+      return this.runProductionTransaction(async (transaction, firestore) => {
+        const reversalRef = firestore.collection('financialEvents').doc(id);
+        const existing = await transaction.get(reversalRef);
+        if (existing.exists) return existing.data() as FinancialEvent;
+        const originalRef = firestore.collection('financialEvents').doc(input.relatedEventId);
+        const originalSnap = await transaction.get(originalRef);
+        if (!originalSnap.exists) { const error: any = new Error('Original payment event was not found.'); error.code = 'RECORD_NOT_FOUND'; throw error; }
+        const original = originalSnap.data() as FinancialEvent;
+        if (original.eventType !== 'payment' || original.bookingId !== bookingId) {
+          const error: any = new Error('Only a payment event belonging to this booking can be reversed.');
+          error.code = 'INVALID_FINANCIAL_VALUE'; throw error;
+        }
+        const priorReversals = await transaction.get(firestore.collection('financialEvents').where('relatedEventId', '==', input.relatedEventId));
+        const alreadyReversed = priorReversals.docs
+          .map((doc: any) => doc.data() as FinancialEvent)
+          .filter((event: FinancialEvent) => event.eventType === 'payment_reversal')
+          .reduce((sum: number, event: FinancialEvent) => sum + Number(event.amount || 0), 0);
+        const available = Math.max(0, Number(original.amount || 0) - alreadyReversed);
+        if (amount > available + 0.000001) { const error: any = new Error('Reversal exceeds the unreversed amount of the original payment.'); error.code = 'INVALID_FINANCIAL_VALUE'; throw error; }
+        const bookingRef = firestore.collection('bookings').doc(bookingId);
+        const bookingSnap = await transaction.get(bookingRef);
+        if (!bookingSnap.exists) { const error: any = new Error('Booking not found.'); error.code = 'RECORD_NOT_FOUND'; throw error; }
+        const booking = bookingSnap.data() as Booking;
+        if (amount > Number(booking.totalPaid || 0) + 0.000001) { const error: any = new Error('Reversal cannot exceed the booking net amount currently received.'); error.code = 'INVALID_FINANCIAL_VALUE'; throw error; }
+        const componentField = original.component === 'deposit' ? 'depositAmount' : original.component === 'additional_payment' ? 'additionalPayment' : 'finalPayment';
+        const componentValue = Number(booking[componentField] || 0);
+        if (amount > componentValue + 0.000001) { const error: any = new Error('Booking component balance is lower than the requested reversal.'); error.code = 'INVALID_FINANCIAL_VALUE'; throw error; }
+        const gross = Number(booking.depositAmount || 0) + Number(booking.additionalPayment || 0) + Number(booking.finalPayment || 0);
+        const refunded = Number(booking.refundAmount || 0);
+        const nextGross = Math.max(0, Math.round((gross - amount + Number.EPSILON) * 100) / 100);
+        const totalPaid = Math.max(0, Math.round((nextGross - refunded + Number.EPSILON) * 100) / 100);
+        const clientRef = booking.clientId ? firestore.collection('clients').doc(booking.clientId) : null;
+        const clientSnap = clientRef ? await transaction.get(clientRef) : null;
+        if (clientRef && !clientSnap?.exists) { const error: any = new Error('Associated client record is missing; reversal was not recorded.'); error.code = 'RECORD_NOT_FOUND'; throw error; }
+        const event: FinancialEvent = {
+          id, bookingId, bookingReference: booking.bookingReference, clientId: booking.clientId,
+          eventType: 'payment_reversal', component: original.component, amount, currency: 'GHS',
+          eventDate: input.eventDate, recordedAt: now, paymentMethod: 'System Adjustment',
+          notes: input.reason.trim(), actor: adminUsername, idempotencyKey: input.idempotencyKey,
+          relatedEventId: input.relatedEventId
+        };
+        const audit = this.buildAuditLog('Payment Reversed', adminUsername, 'finance', id,
+          'Reversed GH₵' + amount.toFixed(2) + ' from payment event ' + input.relatedEventId + ': ' + input.reason.trim());
+        transaction.set(reversalRef, sanitizeForFirestore(event));
+        transaction.update(bookingRef, {
+          [componentField]: Math.round((componentValue - amount + Number.EPSILON) * 100) / 100,
+          totalPaid,
+          flaggedOverpayment: Number(booking.quoteAmount || 0) > 0 && totalPaid > Number(booking.quoteAmount || 0),
+          paymentStatus: derivePaymentStatus(Number(booking.quoteAmount || 0), nextGross, refunded, original.component === 'deposit' ? Math.max(0, Number(booking.depositAmount || 0) - amount) : Number(booking.depositAmount || 0)),
+          updatedAt: now
+        });
+        if (clientRef && clientSnap) transaction.update(clientRef, {
+          totalRevenue: Math.max(0, Math.round((Number(clientSnap.data()?.totalRevenue || 0) - amount + Number.EPSILON) * 100) / 100),
+          updatedAt: now
+        });
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+        return event;
+      });
+    }
+    const reversalRef = db.collection('financialEvents').doc(id);
+    const existing = await reversalRef.get();
+    if (existing.exists) return existing.data() as FinancialEvent;
+    const originalSnap = await db.collection('financialEvents').doc(input.relatedEventId).get();
+    if (!originalSnap.exists) { const error: any = new Error('Original payment event was not found.'); error.code = 'RECORD_NOT_FOUND'; throw error; }
+    const original = originalSnap.data() as FinancialEvent;
+    if (original.eventType !== 'payment' || original.bookingId !== bookingId) { const error: any = new Error('Only a payment event belonging to this booking can be reversed.'); error.code = 'INVALID_FINANCIAL_VALUE'; throw error; }
+    const prior = await db.collection('financialEvents').get();
+    const alreadyReversed = prior.docs.map((doc: any) => doc.data() as FinancialEvent)
+      .filter((event: FinancialEvent) => event.eventType === 'payment_reversal' && event.relatedEventId === input.relatedEventId)
+      .reduce((sum: number, event: FinancialEvent) => sum + Number(event.amount || 0), 0);
+    const available = Math.max(0, Number(original.amount || 0) - alreadyReversed);
+    if (amount > available + 0.000001) { const error: any = new Error('Reversal exceeds the unreversed amount of the original payment.'); error.code = 'INVALID_FINANCIAL_VALUE'; throw error; }
+    const bookingRef = db.collection('bookings').doc(bookingId);
+    const bookingSnap = await bookingRef.get();
+    if (!bookingSnap.exists) { const error: any = new Error('Booking not found.'); error.code = 'RECORD_NOT_FOUND'; throw error; }
+    const booking = bookingSnap.data() as Booking;
+    if (amount > Number(booking.totalPaid || 0) + 0.000001) { const error: any = new Error('Reversal cannot exceed the booking net amount currently received.'); error.code = 'INVALID_FINANCIAL_VALUE'; throw error; }
+    const componentField = original.component === 'deposit' ? 'depositAmount' : original.component === 'additional_payment' ? 'additionalPayment' : 'finalPayment';
+    const componentValue = Number(booking[componentField] || 0);
+    if (amount > componentValue + 0.000001) { const error: any = new Error('Booking component balance is lower than the requested reversal.'); error.code = 'INVALID_FINANCIAL_VALUE'; throw error; }
+    const gross = Number(booking.depositAmount || 0) + Number(booking.additionalPayment || 0) + Number(booking.finalPayment || 0);
+    const refunded = Number(booking.refundAmount || 0);
+    const nextGross = Math.max(0, Math.round((gross - amount + Number.EPSILON) * 100) / 100);
+    const totalPaid = Math.max(0, Math.round((nextGross - refunded + Number.EPSILON) * 100) / 100);
+    const event: FinancialEvent = { id, bookingId, bookingReference: booking.bookingReference, clientId: booking.clientId, eventType: 'payment_reversal', component: original.component, amount, currency: 'GHS', eventDate: input.eventDate, recordedAt: now, paymentMethod: 'System Adjustment', notes: input.reason.trim(), actor: adminUsername, idempotencyKey: input.idempotencyKey, relatedEventId: input.relatedEventId };
+    await reversalRef.set(sanitizeForFirestore(event));
+    await bookingRef.update({
+      [componentField]: Math.round((componentValue - amount + Number.EPSILON) * 100) / 100,
+      totalPaid, flaggedOverpayment: Number(booking.quoteAmount || 0) > 0 && totalPaid > Number(booking.quoteAmount || 0),
+      paymentStatus: derivePaymentStatus(Number(booking.quoteAmount || 0), nextGross, refunded, original.component === 'deposit' ? Math.max(0, Number(booking.depositAmount || 0) - amount) : Number(booking.depositAmount || 0)),
+      updatedAt: now
+    });
+    if (booking.clientId) {
+      const clientRef = db.collection('clients').doc(booking.clientId);
+      const clientSnap = await clientRef.get();
+      if (clientSnap.exists) await clientRef.update({ totalRevenue: Math.max(0, Math.round((Number(clientSnap.data()?.totalRevenue || 0) - amount + Number.EPSILON) * 100) / 100), updatedAt: now });
+    }
+    await this.addAuditLog('Payment Reversed', adminUsername, 'finance', id, 'Reversed GH₵' + amount.toFixed(2) + ' from payment event ' + input.relatedEventId + ': ' + input.reason.trim());
+    return event;
+  }
+
   public async getFinancialEvents(): Promise<FinancialEvent[]> {
     const snaps = await this.getDB().collection('financialEvents').get();
     return snaps.docs.map((doc: any) => doc.data() as FinancialEvent)
