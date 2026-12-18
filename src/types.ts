@@ -410,3 +410,11 @@ export interface ExpenseAdjustment {
   actor: string;
   idempotencyKey: string;
 }
+
+
+/** Mutable concurrency guard for immutable expense adjustment events. */
+export interface ExpenseBalance {
+  expenseId: string;
+  currentAmount: number;
+  updatedAt: string;
+}
