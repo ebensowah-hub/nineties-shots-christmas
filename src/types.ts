@@ -262,6 +262,9 @@ export interface Expense {
   createdAt: string;
   updatedAt: string;
   createdBy?: string;
+  /** Computed display-only net amount; never persisted on the base expense. */
+  adjustedAmount?: number;
+  adjustmentCount?: number;
 }
 
 export interface FinanceOverviewStats {
@@ -390,4 +393,20 @@ export interface FinancialEvent {
   idempotencyKey: string;
   relatedEventId?: string;
   legacyDateUnknown?: boolean;
+}
+
+
+/** Immutable signed correction to an original expense record. */
+export interface ExpenseAdjustment {
+  id: string;
+  expenseId: string;
+  amount: number; // Positive increases expense; negative reverses/reduces it.
+  date: string;
+  reason: string;
+  paymentMethod: PaymentMethod;
+  reference?: string;
+  notes?: string;
+  recordedAt: string;
+  actor: string;
+  idempotencyKey: string;
 }
