@@ -472,6 +472,15 @@ async function main() {
     );
     assert.ok((await database.getFinancialTransactions()).some(item => item.id === paymentReversal.id && item.type === 'adjustment' && item.amount === -20),
       'payment reversals must appear as distinct negative adjustment entries');
+    await assert.rejects(
+      () => database.recordBookingPaymentReversal(booking.id, {
+        relatedEventId: paymentOne.id, amount: 1, eventDate: '2026-12-31',
+        reason: 'Refund allocation is ambiguous', idempotencyKey: 'payment-reversal-after-refund'
+      }, 'ci-test'),
+      (error: any) => error?.code === 'INVALID_FINANCIAL_VALUE',
+      'payment reversals must be blocked when prior refunds are not allocated to individual payments'
+    );
+
 
 
 
