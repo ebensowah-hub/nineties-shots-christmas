@@ -511,6 +511,13 @@ async function main() {
     );
     assert.ok((await database.getFinancialTransactions()).some(item => item.id === expenseAdjustment.id && item.amount === 5),
       'expense reductions must appear as positive adjustment transactions');
+    const expenseCorrectionDay = await database.getFinanceOverview('custom', '2026-12-18', '2026-12-18');
+    assert.equal(expenseCorrectionDay.totalExpenses, -5,
+      'expense corrections must affect cash reporting on the correction date, not the original expense date');
+    const expenseCorrectionAnalytics = await database.getFinanceAnalytics('custom', '2026-12-18', '2026-12-18');
+    assert.equal(expenseCorrectionAnalytics.expensesByCategory.find(item => item.category === 'Equipment')?.amount, -5,
+      'expense category analytics must include dated signed corrections');
+
 
 
     await assert.rejects(
