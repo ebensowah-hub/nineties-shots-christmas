@@ -637,6 +637,57 @@
         "actor",
         "idempotencyKey"
       ]
+    },
+    "ExpenseAdjustment": {
+      "title": "ExpenseAdjustment",
+      "description": "Append-only signed correction to an immutable expense",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "expenseId": {
+          "type": "string"
+        },
+        "amount": {
+          "type": "number"
+        },
+        "date": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "paymentMethod": {
+          "type": "string"
+        },
+        "reference": {
+          "type": "string"
+        },
+        "notes": {
+          "type": "string"
+        },
+        "recordedAt": {
+          "type": "string"
+        },
+        "actor": {
+          "type": "string"
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "expenseId",
+        "amount",
+        "date",
+        "reason",
+        "paymentMethod",
+        "recordedAt",
+        "actor",
+        "idempotencyKey"
+      ]
     }
   },
   "firestore": {
@@ -691,6 +742,10 @@
     "/financialEvents/{financialEventId}": {
       "schema": "FinancialEvent",
       "description": "Immutable booking payments, refunds and explicitly identified opening balances"
+    },
+    "/expenseAdjustments/{expenseAdjustmentId}": {
+      "schema": "ExpenseAdjustment",
+      "description": "Immutable signed corrections to expense records"
     }
   }
 }
