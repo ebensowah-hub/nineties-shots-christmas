@@ -1889,7 +1889,7 @@ export class Database {
         const event: FinancialEvent = { id, bookingId, bookingReference: booking.bookingReference, clientId: booking.clientId, eventType: 'payment', component: input.component, amount, currency: 'GHS', eventDate: input.eventDate, recordedAt: now, paymentMethod: input.paymentMethod as any, reference: input.reference?.trim() || undefined, notes: input.notes?.trim() || undefined, actor: adminUsername, idempotencyKey: input.idempotencyKey };
         const audit = this.buildAuditLog('Payment Recorded', adminUsername, 'finance', id, 'Recorded GH₵' + amount.toFixed(2) + ' payment for ' + booking.bookingReference);
         transaction.set(eventRef, sanitizeForFirestore(event));
-        transaction.update(bookingRef, { [componentField]: updatedComponent, totalPaid, flaggedOverpayment: Number(booking.quoteAmount || 0) > 0 && totalPaid > Number(booking.quoteAmount || 0), paymentStatus: derivePaymentStatus(Number(booking.quoteAmount || 0), collected, refunded, updatedComponent), updatedAt: now });
+        transaction.update(bookingRef, { [componentField]: updatedComponent, totalPaid, flaggedOverpayment: Number(booking.quoteAmount || 0) > 0 && totalPaid > Number(booking.quoteAmount || 0), paymentStatus: derivePaymentStatus(Number(booking.quoteAmount || 0), collected, refunded, input.component === 'deposit' ? updatedComponent : Number(booking.depositAmount || 0)), updatedAt: now });
         if (clientRef && clientSnap) transaction.update(clientRef, { totalRevenue: Math.round((Number(clientSnap.data()?.totalRevenue || 0) + amount + Number.EPSILON) * 100) / 100, updatedAt: now });
         transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
         return event;
@@ -1952,6 +1952,9 @@ export class Database {
         return event;
       });
     }
+    const eventRef = db.collection('financialEvents').doc(id);
+    const existingEvent = await eventRef.get();
+    if (existingEvent.exists) return existingEvent.data() as FinancialEvent;
     const bookingRef = db.collection('bookings').doc(bookingId);
     const snap = await bookingRef.get();
     if (!snap.exists) { const error: any = new Error('Booking not found.'); error.code = 'RECORD_NOT_FOUND'; throw error; }
@@ -3166,115 +3169,16 @@ export class Database {
     return expense;
   }
 
-  public async updateExpense(id: string, updates: Partial<Expense>, adminUsername: string): Promise<Expense | null> {
-    if (isStrictStorageMode()) {
-      return this.runProductionTransaction(async (transaction, firestore) => {
-        const ref = firestore.collection('expenses').doc(id);
-        const snap = await transaction.get(ref);
-        if (!snap.exists) return null;
-        const expense = snap.data() as Expense;
-        if (updates.amount !== undefined) expense.amount = roundNonNegativeMoney(updates.amount, 'Expense amount');
-        if (updates.date !== undefined) {
-          if (!isValidDateOnly(updates.date)) {
-            const error: any = new Error('Expense date must use YYYY-MM-DD format.');
-            error.code = 'INVALID_FINANCIAL_VALUE';
-            throw error;
-          }
-          expense.date = updates.date;
-        }
-        if (updates.category !== undefined) expense.category = String(updates.category);
-        if (updates.description !== undefined) expense.description = String(updates.description).trim();
-        if (updates.paymentMethod !== undefined) expense.paymentMethod = String(updates.paymentMethod);
-        if (updates.receiptRef !== undefined) expense.receiptRef = updates.receiptRef ? String(updates.receiptRef).trim() : undefined;
-        if (updates.notes !== undefined) expense.notes = updates.notes ? String(updates.notes).trim() : undefined;
-        if (expense.amount <= 0 || !expense.description) {
-          const error: any = new Error('Expense amount must be greater than zero and description is required.');
-          error.code = 'INVALID_FINANCIAL_VALUE';
-          throw error;
-        }
-        expense.updatedAt = new Date().toISOString();
-        const audit = this.buildAuditLog('Expense Updated', adminUsername, 'expense', expense.id,
-          'Updated expense ' + expense.id + ' (GH₵' + expense.amount.toFixed(2) + ' - ' + expense.category + ')');
-        transaction.set(ref, sanitizeForFirestore(expense));
-        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
-        return expense;
-      });
-    }
-
-    const db = this.getDB();
-    const ref = db.collection('expenses').doc(id);
-    const snap = await ref.get();
-    if (!snap.exists) return null;
-
-    const expense = snap.data() as Expense;
-
-    if (updates.amount !== undefined) {
-      expense.amount = roundNonNegativeMoney(updates.amount, 'Expense amount');
-      if (expense.amount <= 0) {
-        const error: any = new Error('Expense amount must be greater than zero.');
-        error.code = 'INVALID_FINANCIAL_VALUE';
-        throw error;
-      }
-    }
-    if (updates.date !== undefined) {
-      if (!isValidDateOnly(updates.date)) {
-        const error: any = new Error('Expense date must be a valid YYYY-MM-DD date.');
-        error.code = 'INVALID_FINANCIAL_VALUE';
-        throw error;
-      }
-      expense.date = updates.date;
-    }
-    if (updates.category) expense.category = updates.category;
-    if (updates.description !== undefined) expense.description = updates.description.trim();
-    if (updates.paymentMethod) expense.paymentMethod = updates.paymentMethod;
-    if (updates.receiptRef !== undefined) expense.receiptRef = updates.receiptRef ? updates.receiptRef.trim() : undefined;
-    if (updates.notes !== undefined) expense.notes = updates.notes ? updates.notes.trim() : undefined;
-
-    expense.updatedAt = new Date().toISOString();
-
-    await ref.set(sanitizeForFirestore(expense));
-    await this.addAuditLog(
-      'Expense Updated',
-      adminUsername,
-      'expense',
-      expense.id,
-      `Updated expense ${expense.id} (GH₵${expense.amount.toFixed(2)} - ${expense.category})`
-    );
-
-    return expense;
+  public async updateExpense(_id: string, _updates: Partial<Expense>, _adminUsername: string): Promise<Expense | null> {
+    const error: any = new Error('Expense records are immutable. Record a separate correcting entry instead of editing history.');
+    error.code = 'FINANCIAL_RECORD_LOCKED';
+    throw error;
   }
 
-  public async deleteExpense(id: string, adminUsername: string): Promise<boolean> {
-    if (isStrictStorageMode()) {
-      return this.runProductionTransaction(async (transaction, firestore) => {
-        const ref = firestore.collection('expenses').doc(id);
-        const snap = await transaction.get(ref);
-        if (!snap.exists) return false;
-        const removed = snap.data() as Expense;
-        const audit = this.buildAuditLog('Expense Deleted', adminUsername, 'expense', id,
-          'Deleted expense of GH₵' + Number(removed.amount || 0).toFixed(2) + ' (' + removed.category + ': ' + removed.description + ')');
-        transaction.delete(ref);
-        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
-        return true;
-      });
-    }
-
-    const db = this.getDB();
-    const ref = db.collection('expenses').doc(id);
-    const snap = await ref.get();
-    if (!snap.exists) return false;
-
-    const removed = snap.data() as Expense;
-    await ref.delete();
-    await this.addAuditLog(
-      'Expense Deleted',
-      adminUsername,
-      'expense',
-      id,
-      `Deleted expense of GH₵${removed.amount.toFixed(2)} (${removed.category}: ${removed.description})`
-    );
-
-    return true;
+  public async deleteExpense(_id: string, _adminUsername: string): Promise<boolean> {
+    const error: any = new Error('Expense records cannot be deleted. Preserve the original record and use a correcting entry.');
+    error.code = 'FINANCIAL_RECORD_LOCKED';
+    throw error;
   }
 
   // ==================== FINANCIAL CALCULATIONS & ANALYTICS ====================
