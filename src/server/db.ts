@@ -1867,6 +1867,7 @@ export class Database {
   private buildLegacyOpeningEvents(booking: Booking, recordedAt: string): FinancialEvent[] {
     const base = {
       bookingId: booking.id, bookingReference: booking.bookingReference, clientId: booking.clientId,
+      clientName: booking.clientName, serviceTitle: booking.serviceTitle,
       currency: 'GHS' as const, recordedAt, paymentMethod: 'Unspecified (legacy)' as const,
       actor: 'system-migration', legacyDateUnknown: true
     };
@@ -1940,7 +1941,7 @@ export class Database {
           error.code = 'RECORD_NOT_FOUND';
           throw error;
         }
-        const event: FinancialEvent = { id, bookingId, bookingReference: booking.bookingReference, clientId: booking.clientId, eventType: 'payment', component: input.component, amount, currency: 'GHS', eventDate: input.eventDate, recordedAt: now, paymentMethod: input.paymentMethod as any, reference: input.reference?.trim() || undefined, notes: input.notes?.trim() || undefined, actor: adminUsername, idempotencyKey: input.idempotencyKey };
+        const event: FinancialEvent = { id, bookingId, bookingReference: booking.bookingReference, clientId: booking.clientId, clientName: booking.clientName, serviceTitle: booking.serviceTitle, eventType: 'payment', component: input.component, amount, currency: 'GHS', eventDate: input.eventDate, recordedAt: now, paymentMethod: input.paymentMethod as any, reference: input.reference?.trim() || undefined, notes: input.notes?.trim() || undefined, actor: adminUsername, idempotencyKey: input.idempotencyKey };
         const audit = this.buildAuditLog('Payment Recorded', adminUsername, 'finance', id, 'Recorded GH₵' + amount.toFixed(2) + ' payment for ' + booking.bookingReference);
         for (const legacyEvent of legacyOpeningEvents) transaction.set(firestore.collection('financialEvents').doc(legacyEvent.id), sanitizeForFirestore(legacyEvent));
         transaction.set(eventRef, sanitizeForFirestore(event));
@@ -2005,7 +2006,7 @@ export class Database {
         const clientRef = booking.clientId ? firestore.collection('clients').doc(booking.clientId) : null;
         const clientSnap = clientRef ? await transaction.get(clientRef) : null;
         if (clientRef && !clientSnap?.exists) { const error: any = new Error('Associated client record is missing; refund was not recorded.'); error.code = 'RECORD_NOT_FOUND'; throw error; }
-        const event: FinancialEvent = { id, bookingId, bookingReference: booking.bookingReference, clientId: booking.clientId, eventType: 'refund', amount, currency: 'GHS', eventDate: input.eventDate, recordedAt: now, paymentMethod: input.paymentMethod as any, reference: input.reference?.trim() || undefined, notes: input.notes?.trim() || undefined, actor: adminUsername, idempotencyKey: input.idempotencyKey };
+        const event: FinancialEvent = { id, bookingId, bookingReference: booking.bookingReference, clientId: booking.clientId, clientName: booking.clientName, serviceTitle: booking.serviceTitle, eventType: 'refund', amount, currency: 'GHS', eventDate: input.eventDate, recordedAt: now, paymentMethod: input.paymentMethod as any, reference: input.reference?.trim() || undefined, notes: input.notes?.trim() || undefined, actor: adminUsername, idempotencyKey: input.idempotencyKey };
         const audit = this.buildAuditLog('Refund Recorded', adminUsername, 'finance', id, 'Recorded GH₵' + amount.toFixed(2) + ' refund for ' + booking.bookingReference);
         for (const legacyEvent of legacyOpeningEvents) transaction.set(firestore.collection('financialEvents').doc(legacyEvent.id), sanitizeForFirestore(legacyEvent));
         transaction.set(eventRef, sanitizeForFirestore(event));
@@ -2095,6 +2096,7 @@ export class Database {
         if (clientRef && !clientSnap?.exists) { const error: any = new Error('Associated client record is missing; reversal was not recorded.'); error.code = 'RECORD_NOT_FOUND'; throw error; }
         const event: FinancialEvent = {
           id, bookingId, bookingReference: booking.bookingReference, clientId: booking.clientId,
+          clientName: booking.clientName, serviceTitle: booking.serviceTitle,
           eventType: 'payment_reversal', component: original.component, amount, currency: 'GHS',
           eventDate: input.eventDate, recordedAt: now, paymentMethod: 'System Adjustment',
           notes: input.reason.trim(), actor: adminUsername, idempotencyKey: input.idempotencyKey,
@@ -2144,7 +2146,7 @@ export class Database {
     const refunded = Number(booking.refundAmount || 0);
     const nextGross = Math.max(0, Math.round((gross - amount + Number.EPSILON) * 100) / 100);
     const totalPaid = Math.max(0, Math.round((nextGross - refunded + Number.EPSILON) * 100) / 100);
-    const event: FinancialEvent = { id, bookingId, bookingReference: booking.bookingReference, clientId: booking.clientId, eventType: 'payment_reversal', component: original.component, amount, currency: 'GHS', eventDate: input.eventDate, recordedAt: now, paymentMethod: 'System Adjustment', notes: input.reason.trim(), actor: adminUsername, idempotencyKey: input.idempotencyKey, relatedEventId: input.relatedEventId };
+    const event: FinancialEvent = { id, bookingId, bookingReference: booking.bookingReference, clientId: booking.clientId, clientName: booking.clientName, serviceTitle: booking.serviceTitle, eventType: 'payment_reversal', component: original.component, amount, currency: 'GHS', eventDate: input.eventDate, recordedAt: now, paymentMethod: 'System Adjustment', notes: input.reason.trim(), actor: adminUsername, idempotencyKey: input.idempotencyKey, relatedEventId: input.relatedEventId };
     await reversalRef.set(sanitizeForFirestore(event));
     await bookingRef.update({
       [componentField]: Math.round((componentValue - amount + Number.EPSILON) * 100) / 100,
@@ -3847,9 +3849,9 @@ export class Database {
         date: event.eventDate || '',
         type,
         typeLabel: isRefund && isOpening ? 'Legacy refund · date unknown' : isOpening ? 'Legacy opening balance · date unknown' : isReversal ? 'Payment Reversal' : isRefund ? 'Refund' : event.component === 'deposit' ? 'Deposit Payment' : event.component === 'final_payment' ? 'Final Payment' : 'Additional Payment',
-        title: (isRefund ? 'Refund — ' : isReversal ? 'Payment reversal — ' : isOpening ? 'Legacy opening balance — ' : 'Payment — ') + (booking?.serviceTitle || 'Booking'),
-        clientOrPayee: booking?.clientName || event.bookingReference || 'Legacy client',
-        serviceOrCategory: booking?.serviceTitle || 'Booking',
+        title: (isRefund ? 'Refund — ' : isReversal ? 'Payment reversal — ' : isOpening ? 'Legacy opening balance — ' : 'Payment — ') + (event.serviceTitle || booking?.serviceTitle || 'Booking'),
+        clientOrPayee: event.clientName || booking?.clientName || event.bookingReference || 'Legacy client',
+        serviceOrCategory: event.serviceTitle || booking?.serviceTitle || 'Booking',
         amount: isRefund || isReversal ? -Number(event.amount || 0) : Number(event.amount || 0),
         status: isRefund ? 'Refunded' : (booking?.paymentStatus || 'Paid'),
         paymentMethod: event.paymentMethod,
