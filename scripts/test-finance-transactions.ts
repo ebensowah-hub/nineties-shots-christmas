@@ -501,6 +501,9 @@ async function main() {
     });
     const legacyClient = await database.getClients('legacy-balance@example.invalid');
     await firestoreForLegacy.collection('clients').doc(legacyClient[0].id).update({ totalRevenue: 35 });
+    const legacyOverviewBeforeNewPayment = await database.getFinanceOverview('all');
+    assert.equal(legacyOverviewBeforeNewPayment.totalRevenue, 35,
+      'legacy opening balances must contribute once, not be double-counted, in all-time revenue');
     const legacyPayment = await database.recordBookingPayment(legacyBooking.id, {
       amount: 5, component: 'final_payment', eventDate: '2026-12-28',
       paymentMethod: 'Bank Transfer', idempotencyKey: 'legacy-balance-new-payment'
