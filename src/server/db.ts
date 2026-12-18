@@ -1863,7 +1863,7 @@ export class Database {
       error.code = 'INVALID_FINANCIAL_VALUE';
       throw error;
     }
-    const id = 'fe_' + crypto.createHash('sha256').update(input.idempotencyKey).digest('hex').slice(0, 40);
+    const id = 'fe_' + crypto.createHash('sha256').update(bookingId + ':' + input.idempotencyKey).digest('hex').slice(0, 40);
     const now = new Date().toISOString();
     const db = this.getDB();
     if (isStrictStorageMode()) {
@@ -1930,7 +1930,7 @@ export class Database {
       error.code = 'INVALID_FINANCIAL_VALUE';
       throw error;
     }
-    const id = 'fe_' + crypto.createHash('sha256').update(input.idempotencyKey).digest('hex').slice(0, 40);
+    const id = 'fe_' + crypto.createHash('sha256').update(bookingId + ':' + input.idempotencyKey).digest('hex').slice(0, 40);
     const now = new Date().toISOString();
     const db = this.getDB();
     if (isStrictStorageMode()) {
@@ -3708,182 +3708,99 @@ export class Database {
     limit?: number;
   }): Promise<FinancialTransaction[]> {
     const db = this.getDB();
-    const [bkSnaps, expSnaps] = await Promise.all([
+    const [bookingSnaps, expenseSnaps, eventSnaps] = await Promise.all([
       db.collection('bookings').get(),
-      db.collection('expenses').get()
+      db.collection('expenses').get(),
+      db.collection('financialEvents').get()
     ]);
-
-    const allBookings = bkSnaps.docs.map(d => d.data() as Booking);
-    const allExpenses = expSnaps.docs.map(d => d.data() as Expense);
-
+    const bookings = bookingSnaps.docs.map((doc: any) => doc.data() as Booking);
+    const expenses = expenseSnaps.docs.map((doc: any) => doc.data() as Expense);
+    const events = eventSnaps.docs.map((doc: any) => doc.data() as FinancialEvent);
+    const eventsByBooking = new Set(events.map(event => event.bookingId).filter(Boolean));
     const transactions: FinancialTransaction[] = [];
 
-    // Transform Bookings into Transaction Records
-    for (const b of allBookings) {
-      const isCancelled = b.bookingStatus === 'Cancelled';
-      const quote = Number(b.quoteAmount || 0);
-      const paid = Number(b.totalPaid || 0);
-      const deposit = Number(b.depositAmount || 0);
-      const finalP = Number(b.finalPayment || 0);
-      const additional = Number(b.additionalPayment || 0);
-      const refund = Number(b.refundAmount || 0);
-      const date = b.date || (b.createdAt ? b.createdAt.split('T')[0] : new Date().toISOString().split('T')[0]);
-
-      const isRetained = isCancelled && paid > 0;
-
-      if (deposit > 0) {
-        let status: FinancialTransaction['status'] = 'Deposit Paid';
-        if (isRetained) {
-          status = 'Cancelled — Deposit Retained';
-        } else if (isCancelled) {
-          status = refund >= deposit ? 'Refunded' : 'Cancelled';
-        } else if (paid >= quote) {
-          status = 'Paid';
-        }
-
-        transactions.push({
-          id: `tx_dep_${b.id}`,
-          date,
-          type: 'deposit',
-          typeLabel: isRetained ? 'Retained Deposit' : isCancelled ? 'Cancelled Deposit' : 'Deposit Payment',
-          title: isRetained
-            ? `Retained Deposit - ${b.serviceTitle}`
-            : isCancelled
-            ? `Cancelled Deposit - ${b.serviceTitle}`
-            : `Deposit - ${b.serviceTitle}`,
-          clientOrPayee: b.clientName,
-          serviceOrCategory: b.serviceTitle,
-          amount: deposit,
-          status,
-          paymentMethod: 'Mobile Money / Transfer',
-          notes: b.notes ? `Booking ref: ${b.bookingReference}. ${b.notes}` : `Booking ref: ${b.bookingReference}`,
-          bookingId: b.id,
-          bookingRef: b.bookingReference
-        });
-      }
-
-      if (additional > 0) {
-        let status: FinancialTransaction['status'] = 'Partially Paid';
-        if (isRetained) {
-          status = 'Cancelled — Payment Retained';
-        } else if (isCancelled) {
-          status = 'Cancelled';
-        }
-
-        transactions.push({
-          id: `tx_add_${b.id}`,
-          date,
-          type: 'additional_payment',
-          typeLabel: isRetained ? 'Retained Add-on' : 'Additional Payment',
-          title: `Add-on - ${b.serviceTitle}`,
-          clientOrPayee: b.clientName,
-          serviceOrCategory: b.serviceTitle,
-          amount: additional,
-          status,
-          paymentMethod: 'Bank Transfer / MoMo',
-          notes: `Booking ref: ${b.bookingReference}`,
-          bookingId: b.id,
-          bookingRef: b.bookingReference
-        });
-      }
-
-      if (finalP > 0) {
-        let status: FinancialTransaction['status'] = 'Paid';
-        if (isRetained) {
-          status = 'Cancelled — Payment Retained';
-        } else if (isCancelled) {
-          status = 'Cancelled';
-        }
-
-        transactions.push({
-          id: `tx_fin_${b.id}`,
-          date,
-          type: 'final_payment',
-          typeLabel: isRetained ? 'Retained Final Payment' : 'Final Balance Payment',
-          title: `Final Payment - ${b.serviceTitle}`,
-          clientOrPayee: b.clientName,
-          serviceOrCategory: b.serviceTitle,
-          amount: finalP,
-          status,
-          paymentMethod: 'Direct Payment',
-          notes: `Booking ref: ${b.bookingReference}`,
-          bookingId: b.id,
-          bookingRef: b.bookingReference
-        });
-      }
-
-      if (quote > 0 && paid === 0 && !isCancelled) {
-        transactions.push({
-          id: `tx_pen_${b.id}`,
-          date,
-          type: 'booking_full',
-          typeLabel: 'Pending Invoice',
-          title: `Pending Quote - ${b.serviceTitle}`,
-          clientOrPayee: b.clientName,
-          serviceOrCategory: b.serviceTitle,
-          amount: quote,
-          status: 'Pending',
-          paymentMethod: 'Unpaid',
-          notes: `Booking ref: ${b.bookingReference}`,
-          bookingId: b.id,
-          bookingRef: b.bookingReference
-        });
-      }
-
-      if (refund > 0) {
-        transactions.push({
-          id: `tx_ref_${b.id}`,
-          date,
-          type: 'refund',
-          typeLabel: 'Client Refund',
-          title: `Refund - ${b.serviceTitle}`,
-          clientOrPayee: b.clientName,
-          serviceOrCategory: b.serviceTitle,
-          amount: -refund,
-          status: 'Refunded',
-          paymentMethod: 'Reversed Payment',
-          notes: `Refunded for booking ${b.bookingReference}${isCancelled ? ' (Cancelled booking)' : ''}`,
-          bookingId: b.id,
-          bookingRef: b.bookingReference
-        });
-      }
+    // Real payment/refund events are the source of truth. Their event date,
+    // method, reference and actor are never inferred from booking metadata.
+    for (const event of events) {
+      if (event.eventType !== 'payment' && event.eventType !== 'refund') continue;
+      const booking = event.bookingId ? bookings.find(item => item.id === event.bookingId) : undefined;
+      const isRefund = event.eventType === 'refund';
+      const type: FinancialTransaction['type'] = isRefund ? 'refund'
+        : event.component === 'deposit' ? 'deposit'
+        : event.component === 'final_payment' ? 'final_payment'
+        : 'additional_payment';
+      transactions.push({
+        id: event.id,
+        date: event.eventDate || '',
+        type,
+        typeLabel: isRefund ? 'Refund' : event.component === 'deposit' ? 'Deposit Payment' : event.component === 'final_payment' ? 'Final Payment' : 'Additional Payment',
+        title: (isRefund ? 'Refund — ' : 'Payment — ') + (booking?.serviceTitle || 'Booking'),
+        clientOrPayee: booking?.clientName || event.bookingReference || 'Legacy client',
+        serviceOrCategory: booking?.serviceTitle || 'Booking',
+        amount: isRefund ? -Number(event.amount || 0) : Number(event.amount || 0),
+        status: isRefund ? 'Refunded' : (booking?.paymentStatus || 'Paid'),
+        paymentMethod: event.paymentMethod,
+        notes: [
+          event.reference ? 'Reference: ' + event.reference : '',
+          event.notes || '',
+          'Recorded by ' + event.actor,
+          'Recorded at ' + event.recordedAt
+        ].filter(Boolean).join(' · ') || undefined,
+        bookingId: event.bookingId,
+        bookingRef: event.bookingReference
+      });
     }
 
-    // Transform Expenses into Transaction Records
-    for (const e of allExpenses) {
+    // Legacy aggregate balances remain visible, but are explicitly labelled
+    // as undated opening balances. Booking creation date is NOT represented
+    // as the historical payment date.
+    for (const booking of bookings) {
+      if (eventsByBooking.has(booking.id)) continue;
+      const gross = Number(booking.depositAmount || 0) + Number(booking.additionalPayment || 0) + Number(booking.finalPayment || 0);
+      const net = Number(booking.totalPaid ?? Math.max(0, gross - Number(booking.refundAmount || 0)));
+      if (net <= 0) continue;
       transactions.push({
-        id: `tx_exp_${e.id}`,
-        date: e.date || (e.createdAt ? e.createdAt.split('T')[0] : new Date().toISOString().split('T')[0]),
+        id: 'legacy-opening-' + booking.id,
+        date: '',
+        type: 'booking_full',
+        typeLabel: 'Legacy opening balance · date unknown',
+        title: 'Imported legacy balance — ' + (booking.serviceTitle || 'Booking'),
+        clientOrPayee: booking.clientName || 'Legacy client',
+        serviceOrCategory: booking.serviceTitle || 'Booking',
+        amount: net,
+        status: booking.paymentStatus || 'Paid',
+        paymentMethod: 'Unspecified (legacy)',
+        notes: 'Historical payment date and payment method were not recorded. This is the net opening balance from legacy booking fields, not a dated payment event. Gross recorded components: GH₵' + gross.toFixed(2) + '; recorded refunds: GH₵' + Number(booking.refundAmount || 0).toFixed(2) + '.',
+        bookingId: booking.id,
+        bookingRef: booking.bookingReference
+      });
+    }
+
+    for (const expense of expenses) {
+      transactions.push({
+        id: 'tx_exp_' + expense.id,
+        date: expense.date || (expense.createdAt ? expense.createdAt.split('T')[0] : ''),
         type: 'expense',
-        typeLabel: `Expense (${e.category})`,
-        title: e.description || `Expense: ${e.category}`,
-        clientOrPayee: e.description,
-        serviceOrCategory: e.category,
-        amount: -Number(e.amount || 0),
+        typeLabel: 'Expense (' + expense.category + ')',
+        title: expense.description || 'Expense: ' + expense.category,
+        clientOrPayee: expense.description,
+        serviceOrCategory: expense.category,
+        amount: -Number(expense.amount || 0),
         status: 'Completed',
-        paymentMethod: e.paymentMethod || 'Mobile Money',
-        notes: [e.receiptRef ? `Receipt: ${e.receiptRef}` : '', e.notes || ''].filter(Boolean).join(' - ') || undefined,
-        expenseId: e.id
+        paymentMethod: expense.paymentMethod || 'Unspecified',
+        notes: [expense.receiptRef ? 'Receipt: ' + expense.receiptRef : '', expense.notes || ''].filter(Boolean).join(' · ') || undefined,
+        expenseId: expense.id
       });
     }
 
     let result = transactions;
-
     if (filter) {
       if (filter.type && filter.type !== 'all') {
-        if (filter.type === 'income') {
-          result = result.filter(t => t.type !== 'expense' && t.type !== 'refund');
-        } else if (filter.type === 'expense') {
-          result = result.filter(t => t.type === 'expense');
-        } else {
-          result = result.filter(t => t.type === filter.type);
-        }
+        if (filter.type === 'income') result = result.filter(t => t.type !== 'expense' && t.type !== 'refund');
+        else if (filter.type === 'expense') result = result.filter(t => t.type === 'expense');
+        else result = result.filter(t => t.type === filter.type);
       }
-
-      if (filter.status && filter.status !== 'all') {
-        result = result.filter(t => t.status.toLowerCase() === filter.status!.toLowerCase());
-      }
-
+      if (filter.status && filter.status !== 'all') result = result.filter(t => t.status.toLowerCase() === filter.status!.toLowerCase());
       if (filter.search) {
         const q = filter.search.toLowerCase().trim();
         result = result.filter(t =>
@@ -3895,7 +3812,6 @@ export class Database {
           (t.paymentMethod && t.paymentMethod.toLowerCase().includes(q))
         );
       }
-
       let filterStart = filter.startDate;
       let filterEnd = filter.endDate;
       if (filter.timeRange && !filterStart && !filterEnd) {
@@ -3903,18 +3819,14 @@ export class Database {
         filterStart = resolved.startDate;
         filterEnd = resolved.endDate;
       }
-
-      if (filterStart || filterEnd) {
-        result = result.filter(t => isDateInRange(t.date, filterStart, filterEnd));
-      }
+      if (filterStart || filterEnd) result = result.filter(t => Boolean(t.date) && isDateInRange(t.date, filterStart, filterEnd));
     }
-
-    result.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-
-    if (filter?.limit && filter.limit > 0) {
-      result = result.slice(0, filter.limit);
-    }
-
+    result.sort((a, b) => {
+      if (!a.date) return 1;
+      if (!b.date) return -1;
+      return new Date(b.date).getTime() - new Date(a.date).getTime();
+    });
+    if (filter?.limit && filter.limit > 0) result = result.slice(0, filter.limit);
     return result;
   }
 }
