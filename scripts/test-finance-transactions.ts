@@ -716,6 +716,27 @@ async function main() {
     const revokedCount = await database.revokeAllSessions(auth.user!.id, 'ci-test');
     assert.equal(revokedCount, 1, 'revoke-all must remove every active session for the administrator');
     assert.equal(await database.validateSession(passwordChange.newToken!), null);
+    // More than 500 old sessions must be invalidated and physically cleaned
+    // in bounded batches, without hitting Firestore's transaction write cap.
+    const adminSnapshotForStress = await firestoreForAuth.collection('adminUsers').doc(auth.user!.id).get();
+    const currentSessionVersion = Number(adminSnapshotForStress.data()?.sessionVersion || 0);
+    for (let offset = 0; offset < 501; offset += 499) {
+      const batch = firestoreForAuth.batch();
+      for (let index = offset; index < Math.min(offset + 499, 501); index += 1) {
+        const sessionId = `session-cleanup-stress-${index}`;
+        batch.set(firestoreForAuth.collection('sessions').doc(sessionId), {
+          id: sessionId, userId: auth.user!.id, username: 'admin',
+          createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 3600000).toISOString(),
+          sessionVersion: currentSessionVersion
+        });
+      }
+      await batch.commit();
+    }
+    const stressRevokedCount = await database.revokeAllSessions(auth.user!.id, 'ci-test');
+    assert.equal(stressRevokedCount, 501, 'revoke-all must count every prior administrator session');
+    const remainingStressSessions = await firestoreForAuth.collection('sessions').where('userId', '==', auth.user!.id).get();
+    assert.equal(remainingStressSessions.size, 0, 'chunked cleanup must remove all old sessions');
+
 
     assert.equal(await database.resetAdminPassword('LocalEmulatorReset2026!', 'admin'), true);
     const resetAuth = await database.authenticateAdmin('admin', 'LocalEmulatorReset2026!');
