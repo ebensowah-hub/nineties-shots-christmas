@@ -723,90 +723,33 @@ async function startServer() {
   app.patch('/api/admin/bookings/:id', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
     try {
       const existing = await db.getBookingById(req.params.id);
-      if (!existing) {
-        res.status(404).json({ error: 'Booking not found' });
+      if (!existing) { res.status(404).json({ error: 'Booking not found' }); return; }
+      const protectedFields = ['depositAmount', 'additionalPayment', 'finalPayment', 'refundAmount', 'totalPaid', 'paymentStatus'];
+      if (protectedFields.some(field => Object.prototype.hasOwnProperty.call(req.body || {}, field))) {
+        res.status(409).json({ error: 'FINANCIAL_RECORD_LOCKED', message: 'Payments and refunds must be recorded through the immutable financial event endpoints.' });
         return;
       }
-
-      // Merge current and updated fields for holistic financial integrity check
       const mergedFinance = {
         quoteAmount: req.body.quoteAmount !== undefined ? req.body.quoteAmount : existing.quoteAmount,
-        depositAmount: req.body.depositAmount !== undefined ? req.body.depositAmount : existing.depositAmount,
-        additionalPayment: req.body.additionalPayment !== undefined ? req.body.additionalPayment : existing.additionalPayment,
-        finalPayment: req.body.finalPayment !== undefined ? req.body.finalPayment : existing.finalPayment,
-        refundAmount: req.body.refundAmount !== undefined ? req.body.refundAmount : existing.refundAmount,
         originalAmount: req.body.originalAmount !== undefined ? req.body.originalAmount : existing.originalAmount,
         exchangeRate: req.body.exchangeRate !== undefined ? req.body.exchangeRate : existing.exchangeRate
       };
-
       const finValidation = validateFinancialFields(mergedFinance);
       if (!finValidation.valid) {
-        res.status(400).json({
-          error: 'Validation failed: Invalid financial values',
-          details: finValidation.errors
-        });
+        res.status(400).json({ error: 'Validation failed: Invalid financial values', details: finValidation.errors });
         return;
       }
-
       const updates = {
         ...req.body,
-        quoteAmount: finValidation.sanitized.quoteAmount,
-        depositAmount: finValidation.sanitized.depositAmount,
-        additionalPayment: finValidation.sanitized.additionalPayment,
-        finalPayment: finValidation.sanitized.finalPayment,
-        refundAmount: finValidation.sanitized.refundAmount,
-        originalAmount: finValidation.sanitized.originalAmount,
-        exchangeRate: finValidation.sanitized.exchangeRate
+        ...(req.body.quoteAmount !== undefined ? { quoteAmount: finValidation.sanitized.quoteAmount } : {}),
+        ...(req.body.originalAmount !== undefined ? { originalAmount: finValidation.sanitized.originalAmount } : {}),
+        ...(req.body.exchangeRate !== undefined ? { exchangeRate: finValidation.sanitized.exchangeRate } : {})
       };
-
       const updated = await db.updateBooking(req.params.id, updates, req.adminUser!.username);
-      if (!updated) {
-        res.status(404).json({ error: 'Booking not found' });
-        return;
-      }
+      if (!updated) { res.status(404).json({ error: 'Booking not found' }); return; }
       res.json(updated);
-    } catch (err) {
-      sendOperationError(res, err, 'Failed to update booking');
-    }
+    } catch (err) { sendOperationError(res, err, 'Failed to update booking'); }
   });
-
-
-  app.post('/api/admin/bookings/:id/payments', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
-    try {
-      const event = await db.recordBookingPayment(req.params.id, {
-        amount: req.body.amount,
-        component: req.body.component,
-        eventDate: req.body.eventDate,
-        paymentMethod: req.body.paymentMethod,
-        reference: req.body.reference,
-        notes: req.body.notes,
-        idempotencyKey: req.body.idempotencyKey
-      }, req.adminUser!.username);
-      res.status(201).json(event);
-    } catch (err) {
-      sendOperationError(res, err, 'Failed to record payment');
-    }
-  });
-
-  app.post('/api/admin/bookings/:id/refunds', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
-    try {
-      const event = await db.recordBookingRefund(req.params.id, {
-        amount: req.body.amount,
-        eventDate: req.body.eventDate,
-        paymentMethod: req.body.paymentMethod,
-        reference: req.body.reference,
-        notes: req.body.notes,
-        idempotencyKey: req.body.idempotencyKey
-      }, req.adminUser!.username);
-      res.status(201).json(event);
-    } catch (err) {
-      sendOperationError(res, err, 'Failed to record refund');
-    }
-  });
-
-  app.get('/api/admin/finance/events', requireAdminAuth, asyncRoute(async (_req: AuthenticatedRequest, res) => {
-    res.json(await db.getFinancialEvents());
-  }));
 
   app.delete('/api/admin/bookings/:id', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
     try {
