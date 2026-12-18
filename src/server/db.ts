@@ -2026,6 +2026,10 @@ export class Database {
     const alreadyRefunded = Number(booking.refundAmount || 0);
     if (amount > gross - alreadyRefunded + 0.000001) { const error: any = new Error('Refund cannot exceed the remaining amount collected.'); error.code = 'INVALID_FINANCIAL_VALUE'; throw error; }
     const event: FinancialEvent = { id, bookingId, bookingReference: booking.bookingReference, clientId: booking.clientId, eventType: 'refund', amount, currency: 'GHS', eventDate: input.eventDate, recordedAt: now, paymentMethod: input.paymentMethod as any, reference: input.reference?.trim() || undefined, notes: input.notes?.trim() || undefined, actor: adminUsername, idempotencyKey: input.idempotencyKey };
+    // Preserve pre-ledger balances without inventing historical dates.
+    for (const legacyEvent of legacyOpeningEvents) {
+      await db.collection('financialEvents').doc(legacyEvent.id).set(sanitizeForFirestore(legacyEvent));
+    }
     await db.collection('financialEvents').doc(id).set(sanitizeForFirestore(event));
     const totalPaid = Math.max(0, Math.round((gross - alreadyRefunded - amount + Number.EPSILON) * 100) / 100);
     await bookingRef.update({ refundAmount: alreadyRefunded + amount, totalPaid, paymentStatus: derivePaymentStatus(Number(booking.quoteAmount || 0), gross, alreadyRefunded + amount, Number(booking.depositAmount || 0)), updatedAt: now });
