@@ -411,6 +411,15 @@ async function main() {
     assert.equal(financeOverview.additionalPaymentRevenue, 10);
     assert.equal(financeOverview.refundedTotal, 10, 'refund reporting must include refunds on cancelled bookings');
 
+    const eventTransactions = await database.getFinancialTransactions();
+    assert.ok(eventTransactions.some(item => item.id === paymentOne.id && item.date === '2026-12-20' && item.paymentMethod === 'Mobile Money'),
+      'transaction history must use the recorded payment date and actual method');
+    assert.ok(eventTransactions.some(item => item.id === refund.id && item.date === '2026-12-21' && item.amount === -5),
+      'refund transaction must be represented as a dated negative cash movement');
+    const refundDayTransactions = await database.getFinancialTransactions({ startDate: '2026-12-21', endDate: '2026-12-21' });
+    assert.deepEqual(refundDayTransactions.filter(item => item.bookingId === booking.id).map(item => item.id), [refund.id],
+      'date filters must use the actual refund date rather than the booking date');
+
     const financeAnalytics = await database.getFinanceAnalytics('all');
     assert.equal(financeAnalytics.refundedTotal, 10, 'analytics must expose refunds separately');
     const grossComponents = financeAnalytics.incomeComponents.reduce((sum, component) => sum + component.value, 0);
@@ -425,6 +434,41 @@ async function main() {
     );
     const unchanged = await database.getBookingById(booking.id);
     assert.equal(unchanged?.totalPaid, 55, 'invalid refund must not alter the previously recorded net payment');
+
+    // Legacy booking aggregates must be imported as undated opening balances
+    // when a new event is first recorded; do not invent a historical payment date.
+    const legacyBooking = await database.createBooking({
+      clientName: 'Legacy Balance Client',
+      clientEmail: 'legacy-balance@example.invalid',
+      clientPhone: '+233200000077',
+      serviceTitle: 'Legacy balance migration test',
+      date: '2026-11-01',
+      quoteAmount: 100,
+      bookingStatus: 'Confirmed'
+    }, 'ci-test');
+    const firestoreForLegacy = firestoreModule.getFirestore(firebaseApp.getApps()[0]);
+    await firestoreForLegacy.collection('bookings').doc(legacyBooking.id).update({
+      depositAmount: 40, additionalPayment: 5, finalPayment: 0, refundAmount: 10, totalPaid: 35, paymentStatus: 'Partially Paid'
+    });
+    const legacyClient = await database.getClients('legacy-balance@example.invalid');
+    await firestoreForLegacy.collection('clients').doc(legacyClient[0].id).update({ totalRevenue: 35 });
+    const legacyPayment = await database.recordBookingPayment(legacyBooking.id, {
+      amount: 5, component: 'final_payment', eventDate: '2026-12-28',
+      paymentMethod: 'Bank Transfer', idempotencyKey: 'legacy-balance-new-payment'
+    }, 'ci-test');
+    const legacyEvents = (await database.getFinancialEvents()).filter(event => event.bookingId === legacyBooking.id);
+    assert.equal(legacyEvents.length, 4, 'legacy gross components, legacy refund and new payment must all be represented');
+    assert.ok(legacyEvents.filter(event => event.legacyDateUnknown).every(event => !event.eventDate),
+      'legacy opening entries must not claim a payment date');
+    const legacyTransactions = (await database.getFinancialTransactions()).filter(item => item.bookingId === legacyBooking.id);
+    assert.ok(legacyTransactions.some(item => item.typeLabel.includes('date unknown') && item.date === ''),
+      'legacy opening balance must be visible but explicitly undated');
+    const legacyDatedTransactions = (await database.getFinancialTransactions({ startDate: '2026-12-28', endDate: '2026-12-28' }))
+      .filter(item => item.bookingId === legacyBooking.id);
+    assert.deepEqual(legacyDatedTransactions.map(item => item.id), [legacyPayment.id],
+      'date filtering must include only the actual new event, not undated legacy amounts');
+    assert.equal((await database.getFinanceOverview('this_month')).totalRevenue, 5,
+      'period revenue must exclude legacy balances with unknown payment dates');
 
     const expense = await database.createExpense({
       amount: 20.5,
