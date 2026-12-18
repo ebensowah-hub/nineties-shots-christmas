@@ -1428,12 +1428,17 @@ async function startServer() {
   });
 }
 
+// A process that has suffered an uncaught exception or unhandled rejection may
+// be in an undefined state. Log the failure and terminate so the host supervisor
+// can restart a clean process; never continue serving requests in that state.
 process.on('uncaughtException', (err) => {
-  console.error('[NINETIES SHOTS] [UNCAUGHT EXCEPTION]:', err);
+  console.error('[NINETIES SHOTS] [UNCAUGHT EXCEPTION] Fatal; terminating process:', err);
+  process.exit(1);
 });
 
 process.on('unhandledRejection', (reason) => {
-  console.error('[NINETIES SHOTS] [UNHANDLED REJECTION]:', reason);
+  console.error('[NINETIES SHOTS] [UNHANDLED REJECTION] Fatal; terminating process:', reason);
+  process.exit(1);
 });
 
 startServer().catch((err) => {
