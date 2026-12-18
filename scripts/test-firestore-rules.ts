@@ -9,7 +9,7 @@ assert.ok(
 );
 
 const baseUrl = `http://${emulatorHost}/v1/projects/${projectId}/databases/(default)/documents`;
-const probeCollection = `${baseUrl}/__firestore_rules_probe__`;
+const probeCollection = `${baseUrl}/firestoreRulesProbe`;
 
 async function assertDenied(label: string, response: Response): Promise<void> {
   const body = await response.text();
