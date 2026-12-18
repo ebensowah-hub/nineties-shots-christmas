@@ -369,3 +369,25 @@ export interface DashboardStats {
 
 export type ActivePage = 'home' | 'work' | 'about' | 'services' | 'contact' | '404' | 'admin';
 
+
+
+/** Immutable cash movement recorded independently from booking metadata. */
+export interface FinancialEvent {
+  id: string;
+  bookingId?: string;
+  bookingReference?: string;
+  clientId?: string;
+  eventType: 'payment' | 'refund' | 'expense_adjustment' | 'opening_balance';
+  component?: 'deposit' | 'additional_payment' | 'final_payment';
+  amount: number;
+  currency: 'GHS';
+  eventDate?: string;
+  recordedAt: string;
+  paymentMethod: PaymentMethod | 'Unspecified (legacy)';
+  reference?: string;
+  notes?: string;
+  actor: string;
+  idempotencyKey: string;
+  relatedEventId?: string;
+  legacyDateUnknown?: boolean;
+}
