@@ -380,6 +380,8 @@ export interface FinancialEvent {
   bookingId?: string;
   bookingReference?: string;
   clientId?: string;
+  clientName?: string;
+  serviceTitle?: string;
   eventType: 'payment' | 'refund' | 'payment_reversal' | 'expense_adjustment' | 'opening_balance';
   component?: 'deposit' | 'additional_payment' | 'final_payment';
   amount: number;
