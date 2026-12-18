@@ -688,6 +688,27 @@
         "actor",
         "idempotencyKey"
       ]
+    },
+    "ExpenseBalance": {
+      "title": "ExpenseBalance",
+      "description": "Concurrency guard for immutable expense adjustments",
+      "type": "object",
+      "properties": {
+        "expenseId": {
+          "type": "string"
+        },
+        "currentAmount": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "expenseId",
+        "currentAmount",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -746,6 +767,10 @@
     "/expenseAdjustments/{expenseAdjustmentId}": {
       "schema": "ExpenseAdjustment",
       "description": "Immutable signed corrections to expense records"
+    },
+    "/expenseBalances/{expenseId}": {
+      "schema": "ExpenseBalance",
+      "description": "Current net amount used to serialize append-only expense corrections"
     }
   }
 }
