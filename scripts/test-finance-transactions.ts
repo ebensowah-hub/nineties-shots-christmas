@@ -420,7 +420,7 @@ async function main() {
     assert.equal(grossComponents - financeAnalytics.refundedTotal, paidCollections?.value, 'gross payments less refunds must reconcile to net collections');
 
     await assert.rejects(
-      () => database.updateBooking(booking.id, { refundAmount: 1000 }, 'ci-test'),
+      () => database.recordBookingRefund(booking.id, { amount: 1000, eventDate: '2026-12-22', paymentMethod: 'Cash', idempotencyKey: 'finance-refund-too-large' }, 'ci-test'),
       (error: any) => error?.code === 'INVALID_FINANCIAL_VALUE'
     );
     const unchanged = await database.getBookingById(booking.id);
@@ -435,10 +435,17 @@ async function main() {
     }, 'ci-test');
     assert.equal(expense.amount, 20.5);
 
-    const updatedExpense = await database.updateExpense(expense.id, { amount: 25.75 }, 'ci-test');
-    assert.equal(updatedExpense?.amount, 25.75);
-    assert.equal(await database.deleteExpense(expense.id, 'ci-test'), true);
-    assert.equal(await database.getExpenseById(expense.id), null);
+    await assert.rejects(
+      () => database.updateExpense(expense.id, { amount: 25.75 }, 'ci-test'),
+      (error: any) => error?.code === 'FINANCIAL_RECORD_LOCKED',
+      'expense history must not be editable'
+    );
+    await assert.rejects(
+      () => database.deleteExpense(expense.id, 'ci-test'),
+      (error: any) => error?.code === 'FINANCIAL_RECORD_LOCKED',
+      'expense history must not be deletable'
+    );
+    assert.equal((await database.getExpenseById(expense.id))?.amount, 20.5, 'rejected expense changes must preserve original values');
 
     await assert.rejects(
       () => database.deleteBooking(booking.id, 'ci-test'),
@@ -507,8 +514,8 @@ async function main() {
     assert.equal(clientsAfterDelete[0].completedShootsCount, 1);
     assert.equal(clientsAfterDelete[0].totalRevenue, 55, 'client aggregate must retain the recorded refund');
 
-    // Concurrent updates to separate payment fields must not overwrite each
-    // other or drift the associated client's financial aggregate.
+    // Concurrent immutable payment events must not overwrite each other or
+    // drift the associated client's financial aggregate.
     const concurrentBooking = await database.createBooking({
       clientName: 'Concurrent Ledger Client',
       clientEmail: 'concurrent-ledger@example.invalid',
@@ -519,13 +526,13 @@ async function main() {
       bookingStatus: 'Confirmed'
     }, 'ci-test');
     const concurrentResults = await Promise.all([
-      database.updateBooking(concurrentBooking.id, { additionalPayment: 10 }, 'ci-test'),
-      database.updateBooking(concurrentBooking.id, { finalPayment: 5 }, 'ci-test')
+      database.recordBookingPayment(concurrentBooking.id, { amount: 10, component: 'additional_payment', eventDate: '2026-12-29', paymentMethod: 'Cash', idempotencyKey: 'concurrent-payment-a' }, 'ci-test'),
+      database.recordBookingPayment(concurrentBooking.id, { amount: 5, component: 'final_payment', eventDate: '2026-12-29', paymentMethod: 'Bank Transfer', idempotencyKey: 'concurrent-payment-b' }, 'ci-test')
     ]);
-    assert.ok(concurrentResults.every(Boolean), 'both concurrent booking updates must commit');
+    assert.ok(concurrentResults.every(Boolean), 'both concurrent payment events must commit');
     const concurrentFinal = await database.getBookingById(concurrentBooking.id);
-    assert.equal(concurrentFinal?.additionalPayment, 10, 'first concurrent payment field must be preserved');
-    assert.equal(concurrentFinal?.finalPayment, 5, 'second concurrent payment field must be preserved');
+    assert.equal(concurrentFinal?.additionalPayment, 10, 'first concurrent payment event must be preserved');
+    assert.equal(concurrentFinal?.finalPayment, 5, 'second concurrent payment event must be preserved');
     assert.equal(concurrentFinal?.totalPaid, 15, 'concurrent updates must recalculate the combined payment total');
     const concurrentClient = await database.getClients('concurrent-ledger@example.invalid');
     assert.equal(concurrentClient[0].totalRevenue, 15, 'client revenue must reconcile after concurrent booking updates');
@@ -749,7 +756,7 @@ async function main() {
     for (const action of ['Service Added', 'Service Updated', 'Service Deleted', 'Settings Updated', 'Currency Converted', 'Conversion History Clear Batch', 'Conversion History Cleared']) {
       assert.ok(auditLogs.some(log => log.action === action), 'missing transactional audit record: ' + action);
     }
-    for (const action of ['Booking Created', 'Booking Updated', 'Booking Deleted', 'Expense Created', 'Expense Updated', 'Expense Deleted', 'Inquiry Status Changed', 'Inquiry Deleted', 'Client Profile Updated', 'Admin Login', 'Password Changed', 'Revoke All Sessions', 'Admin Password Reset']) {
+    for (const action of ['Booking Created', 'Booking Updated', 'Booking Deleted', 'Payment Recorded', 'Refund Recorded', 'Expense Created', 'Inquiry Status Changed', 'Inquiry Deleted', 'Client Profile Updated', 'Admin Login', 'Password Changed', 'Revoke All Sessions', 'Admin Password Reset']) {
       assert.ok(auditLogs.some(log => log.action === action), 'missing transactional audit record: ' + action);
     }
 
@@ -872,7 +879,7 @@ async function main() {
       process.env.FORCE_PRODUCTION_STORAGE_GUARD_TEST = 'true';
     }
 
-    console.log('Firestore transaction tests passed: booking create/update/delete, duplicate conversion protection, client ledger reconciliation, expense CRUD, inquiry update/delete atomicity, atomic password/session rotation and revocation, audit atomicity, and invalid refund rollback.');
+    console.log('Firestore transaction tests passed: booking lifecycle, append-only payment/refund idempotency, immutable expense history, client financial reconciliation, duplicate conversion protection, inquiry lifecycle, atomic password/session rotation and revocation, and audit atomicity.');
   } finally {
     await Promise.all(firebaseApp.getApps().map((app: any) => firebaseApp.deleteApp(app)));
     fs.rmSync(tempDir, { recursive: true, force: true });
