@@ -161,6 +161,22 @@ function resolveClientIdentityMatch(docs: any[], email: string, phone: string): 
   return matches.values().next().value || null;
 }
 
+function assertClientIdentityAvailable(docs: any[], email: string, phone: string): void {
+  const cleanEmail = (email || '').trim().toLowerCase();
+  const cleanPhone = (phone || '').replace(/[^0-9]/g, '');
+  const conflict = docs.find((doc: any) => {
+    const candidate = doc.data() as Client;
+    const emailMatches = Boolean(cleanEmail) && (candidate.email || '').trim().toLowerCase() === cleanEmail;
+    const phoneMatches = Boolean(cleanPhone) && (candidate.phone || '').replace(/[^0-9]/g, '') === cleanPhone;
+    return emailMatches || phoneMatches;
+  });
+  if (conflict) {
+    const error: any = new Error('This email address or phone number already belongs to another client. Review the client records before changing this profile.');
+    error.code = 'CLIENT_IDENTITY_CONFLICT';
+    throw error;
+  }
+}
+
 function assertNoFinancialHistoryRegression(previous: Booking, next: Booking): void {
   const oldValues = [previous.depositAmount, previous.additionalPayment, previous.finalPayment, previous.refundAmount].map(v => roundNonNegativeMoney(v, 'Existing financial amount'));
   const newValues = [next.depositAmount, next.additionalPayment, next.finalPayment, next.refundAmount].map(v => roundNonNegativeMoney(v, 'Updated financial amount'));
@@ -2207,7 +2223,7 @@ export class Database {
         const client = snap.data() as Client;
         const allClients = await transaction.get(firestore.collection('clients'));
         const candidate = { ...client, ...updates } as Client;
-        resolveClientIdentityMatch(allClients.docs.filter((doc: any) => doc.id !== id), String(candidate.email || ''), String(candidate.phone || ''));
+        assertClientIdentityAvailable(allClients.docs.filter((doc: any) => doc.id !== id), String(candidate.email || ''), String(candidate.phone || ''));
         // Client profile edits must not let a request overwrite system-maintained
         // booking counts or financial aggregates.
         const profileUpdates: Partial<Pick<Client, 'name' | 'email' | 'phone' | 'whatsapp' | 'notes'>> = {};
