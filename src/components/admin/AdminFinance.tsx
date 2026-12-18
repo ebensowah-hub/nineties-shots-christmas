@@ -334,7 +334,7 @@ export const AdminFinance: React.FC<AdminFinanceProps> = ({ bookings, onRefreshA
   const filteredTransactions = useMemo(() => {
     return transactions.filter(t => {
       if (txTypeFilter !== 'all') {
-        if (txTypeFilter === 'income' && (t.type === 'expense' || t.type === 'refund')) return false;
+        if (txTypeFilter === 'income' && t.amount <= 0) return false;
         if (txTypeFilter === 'expense' && t.type !== 'expense') return false;
         if (txTypeFilter !== 'income' && txTypeFilter !== 'expense' && t.type !== txTypeFilter) return false;
       }
