@@ -1105,6 +1105,28 @@ async function startServer() {
     }
   });
 
+  app.post('/api/admin/expenses/:id/adjustments', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const adjustment = await db.createExpenseAdjustment(req.params.id, {
+        amount: req.body.amount,
+        date: req.body.date,
+        reason: req.body.reason,
+        paymentMethod: req.body.paymentMethod,
+        reference: req.body.reference,
+        notes: req.body.notes,
+        idempotencyKey: req.body.idempotencyKey
+      }, req.adminUser!.username);
+      res.status(201).json(adjustment);
+    } catch (err) {
+      sendOperationError(res, err, 'Failed to record expense adjustment');
+    }
+  });
+
+  app.get('/api/admin/expenses/:id/adjustments', requireAdminAuth, asyncRoute(async (req: AuthenticatedRequest, res) => {
+    const adjustments = (await db.getExpenseAdjustments()).filter(item => item.expenseId === req.params.id);
+    res.json(adjustments);
+  }));
+
   app.get('/api/admin/expenses/:id', requireAdminAuth, asyncRoute(async (req: AuthenticatedRequest, res) => {
     const expense = await db.getExpenseById(req.params.id);
     if (!expense) {
