@@ -1914,7 +1914,7 @@ export class Database {
     const id = 'fe_' + crypto.createHash('sha256').update(bookingId + ':payment:' + input.idempotencyKey).digest('hex').slice(0, 40);
     const now = new Date().toISOString();
     const db = this.getDB();
-    if (isStrictStorageMode()) {
+    if (isStrictStorageMode() || (this.firestore !== null && this.firestoreAvailable)) {
       return this.runProductionTransaction(async (transaction, firestore) => {
         const eventRef = firestore.collection('financialEvents').doc(id);
         const existingEvent = await transaction.get(eventRef);
@@ -1988,7 +1988,7 @@ export class Database {
     const id = 'fe_' + crypto.createHash('sha256').update(bookingId + ':refund:' + input.idempotencyKey).digest('hex').slice(0, 40);
     const now = new Date().toISOString();
     const db = this.getDB();
-    if (isStrictStorageMode()) {
+    if (isStrictStorageMode() || (this.firestore !== null && this.firestoreAvailable)) {
       return this.runProductionTransaction(async (transaction, firestore) => {
         const eventRef = firestore.collection('financialEvents').doc(id);
         const existing = await transaction.get(eventRef);
@@ -2058,7 +2058,7 @@ export class Database {
     const id = 'fe_' + crypto.createHash('sha256').update(bookingId + ':payment_reversal:' + input.idempotencyKey).digest('hex').slice(0, 40);
     const now = new Date().toISOString();
     const db = this.getDB();
-    if (isStrictStorageMode()) {
+    if (isStrictStorageMode() || (this.firestore !== null && this.firestoreAvailable)) {
       return this.runProductionTransaction(async (transaction, firestore) => {
         const reversalRef = firestore.collection('financialEvents').doc(id);
         const existing = await transaction.get(reversalRef);
@@ -3387,7 +3387,7 @@ export class Database {
     const id = 'exa_' + crypto.createHash('sha256').update(expenseId + ':' + input.idempotencyKey).digest('hex').slice(0, 40);
     const now = new Date().toISOString();
     const db = this.getDB();
-    if (isStrictStorageMode()) {
+    if (isStrictStorageMode() || (this.firestore !== null && this.firestoreAvailable)) {
       return this.runProductionTransaction(async (transaction, firestore) => {
         const adjustmentRef = firestore.collection('expenseAdjustments').doc(id);
         const existing = await transaction.get(adjustmentRef);
