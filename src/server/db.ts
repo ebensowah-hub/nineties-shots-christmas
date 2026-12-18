@@ -3528,19 +3528,6 @@ export class Database {
       }
     }
 
-    for (const booking of bookings) {
-      if (eventsByBooking.has(booking.id) || !isAllTime) continue;
-      const grossDeposit = Number(booking.depositAmount || 0);
-      const grossAdditional = Number(booking.additionalPayment || 0);
-      const grossFinal = Number(booking.finalPayment || 0);
-      const refund = Number(booking.refundAmount || 0);
-      const net = Number(booking.totalPaid ?? Math.max(0, grossDeposit + grossAdditional + grossFinal - refund));
-      totalRevenue += net;
-      depositRevenue += grossDeposit;
-      additionalPaymentRevenue += grossAdditional;
-      finalPaymentRevenue += grossFinal;
-      refundedTotal += refund;
-    }
 
     for (const booking of bookings) {
       const bookingDate = booking.date || (booking.createdAt ? booking.createdAt.split('T')[0] : '');
