@@ -221,20 +221,15 @@ async function main() {
       serviceTitle: 'Portrait',
       date: '2026-12-20',
       quoteAmount: 100,
-      depositAmount: 25,
-      additionalPayment: 10,
-      finalPayment: 0,
-      refundAmount: 0,
       bookingStatus: 'Confirmed'
     }, 'ci-test');
-
-    assert.equal(booking.totalPaid, 35);
-    assert.equal(booking.paymentStatus, 'Partially Paid');
+    assert.equal(booking.totalPaid, 0, 'new bookings must start with no payments');
+    assert.equal(booking.paymentStatus, 'Unpaid');
 
     const clientsAfterCreate = await database.getClients('finance-test@example.invalid');
     assert.equal(clientsAfterCreate.length, 1);
     assert.equal(clientsAfterCreate[0].bookingsCount, 1);
-    assert.equal(clientsAfterCreate[0].totalRevenue, 35);
+    assert.equal(clientsAfterCreate[0].totalRevenue, 0);
 
     const editedClient = await database.updateClient(clientsAfterCreate[0].id, {
       notes: 'Profile reviewed',
@@ -242,7 +237,7 @@ async function main() {
       bookingsCount: 999
     } as any, 'ci-test');
     assert.equal(editedClient?.notes, 'Profile reviewed');
-    assert.equal(editedClient?.totalRevenue, 35, 'profile edits must not overwrite the financial ledger');
+    assert.equal(editedClient?.totalRevenue, 0, 'profile edits must not overwrite financial totals');
     assert.equal(editedClient?.bookingsCount, 1, 'profile edits must not overwrite booking counts');
 
     await assert.rejects(
@@ -257,7 +252,19 @@ async function main() {
       }, 'ci-test'),
       (error: any) => error?.code === 'DUPLICATE_CONVERSION'
     );
-
+    await assert.rejects(
+      () => database.createBooking({
+        clientName: 'Invalid initial payment',
+        clientEmail: 'invalid-initial@example.invalid',
+        clientPhone: '+233200000099',
+        serviceTitle: 'Initial payment must be separate',
+        date: '2026-12-20',
+        quoteAmount: 100,
+        depositAmount: 10
+      }, 'ci-test'),
+      (error: any) => error?.code === 'FINANCIAL_RECORD_LOCKED',
+      'booking creation must not accept embedded payment amounts'
+    );
     await assert.rejects(
       () => database.deleteInquiry(inquiry.id, 'ci-test'),
       (error: any) => error?.code === 'FINANCIAL_RECORD_LOCKED',
@@ -281,55 +288,59 @@ async function main() {
       'client profile updates must not claim another client email'
     );
 
+    await assert.rejects(
+      () => database.updateBooking(booking.id, { depositAmount: 50 } as any, 'ci-test'),
+      (error: any) => error?.code === 'FINANCIAL_RECORD_LOCKED',
+      'booking payment totals cannot be edited directly'
+    );
+    await assert.rejects(
+      () => database.updateBooking(booking.id, { refundAmount: 5 } as any, 'ci-test'),
+      (error: any) => error?.code === 'FINANCIAL_RECORD_LOCKED',
+      'refund totals cannot be edited directly'
+    );
 
-
-    let updated = await database.updateBooking(booking.id, {
-      depositAmount: 50,
-      additionalPayment: 10,
-      refundAmount: 0,
-      bookingStatus: 'Completed',
-      paymentStatus: 'Refunded',
-      totalPaid: 999999
+    const paymentOne = await database.recordBookingPayment(booking.id, {
+      amount: 50, component: 'deposit', eventDate: '2026-12-20',
+      paymentMethod: 'Mobile Money', reference: 'MOMO-TEST-001', idempotencyKey: 'finance-payment-001'
     }, 'ci-test');
+    assert.equal(paymentOne.eventType, 'payment');
+    const paymentRetry = await database.recordBookingPayment(booking.id, {
+      amount: 50, component: 'deposit', eventDate: '2026-12-20',
+      paymentMethod: 'Mobile Money', reference: 'MOMO-TEST-001', idempotencyKey: 'finance-payment-001'
+    }, 'ci-test');
+    assert.equal(paymentRetry.id, paymentOne.id, 'retrying the same idempotency key must not duplicate a payment');
+    await database.recordBookingPayment(booking.id, {
+      amount: 10, component: 'additional_payment', eventDate: '2026-12-20',
+      paymentMethod: 'Cash', idempotencyKey: 'finance-payment-002'
+    }, 'ci-test');
+    let updated = await database.updateBooking(booking.id, { bookingStatus: 'Completed' }, 'ci-test');
     assert.ok(updated);
-    assert.equal(updated.totalPaid, 60, 'server must recalculate paid amount');
-    assert.equal(updated.paymentStatus, 'Partially Paid', 'client-supplied payment status must be ignored');
-    assert.equal(updated.bookingStatus, 'Completed');
-
-    updated = (await database.updateBooking(booking.id, {
-      depositAmount: 50,
-      additionalPayment: 10,
-      finalPayment: 0,
-      refundAmount: 0,
-      bookingStatus: 'Confirmed'
-    }, 'ci-test'))!;
-    assert.equal(updated.paymentStatus, 'Partially Paid', 'cumulative payment history must remain intact when booking status changes');
-
-    updated = (await database.updateBooking(booking.id, {
-      depositAmount: 50,
-      additionalPayment: 10,
-      refundAmount: 0,
-      bookingStatus: 'Completed'
-    }, 'ci-test'))!;
     assert.equal(updated.totalPaid, 60);
     assert.equal(updated.paymentStatus, 'Partially Paid');
-
+    assert.equal(updated.bookingStatus, 'Completed');
     const clientsAfterUpdate = await database.getClients('finance-test@example.invalid');
     assert.equal(clientsAfterUpdate[0].totalRevenue, 60);
     assert.equal(clientsAfterUpdate[0].completedShootsCount, 1);
 
-    // Refunds are cumulative records: a later refund reduces net collections,
-    // but an existing refund cannot be silently erased by editing the booking.
-    updated = (await database.updateBooking(booking.id, { refundAmount: 5 }, 'ci-test'))!;
-    assert.equal(updated.totalPaid, 55, 'refund update must reduce net booking collections');
+    const refund = await database.recordBookingRefund(booking.id, {
+      amount: 5, eventDate: '2026-12-21', paymentMethod: 'Mobile Money',
+      reference: 'REFUND-TEST-001', idempotencyKey: 'finance-refund-001'
+    }, 'ci-test');
+    assert.equal(refund.eventType, 'refund');
+    updated = (await database.getBookingById(booking.id))!;
+    assert.equal(updated.totalPaid, 55, 'refund event must reduce net booking collections');
     assert.equal(updated.paymentStatus, 'Partially Paid');
     let clientAfterRefund = await database.getClients('finance-test@example.invalid');
-    assert.equal(clientAfterRefund[0].totalRevenue, 55, 'refund update must reduce client lifetime revenue');
+    assert.equal(clientAfterRefund[0].totalRevenue, 55, 'refund event must reduce client lifetime revenue');
     await assert.rejects(
-      () => database.updateBooking(booking.id, { refundAmount: 0 }, 'ci-test'),
-      (error: any) => error?.code === 'FINANCIAL_RECORD_LOCKED',
-      'refund history must not be erased by reducing the cumulative refund amount'
+      () => database.recordBookingRefund(booking.id, {
+        amount: 1000, eventDate: '2026-12-22', paymentMethod: 'Cash', idempotencyKey: 'finance-refund-invalid'
+      }, 'ci-test'),
+      (error: any) => error?.code === 'INVALID_FINANCIAL_VALUE',
+      'refunds must not exceed the remaining amount collected'
     );
+    assert.equal((await database.getFinancialEvents()).filter(event => event.bookingId === booking.id).length, 3,
+      'payment retries must be idempotent and each valid payment/refund must be recorded once');
 
     await database.createBooking({
       clientName: 'Cancelled Test Client',
@@ -347,7 +358,6 @@ async function main() {
       serviceTitle: 'Cancelled booking with retained deposit',
       date: '2026-12-23',
       quoteAmount: 100,
-      depositAmount: 20,
       bookingStatus: 'Cancelled'
     }, 'ci-test');
     await database.createBooking({
@@ -357,11 +367,14 @@ async function main() {
       serviceTitle: 'Cancelled booking with partial refund',
       date: '2026-12-26',
       quoteAmount: 100,
-      depositAmount: 20,
-      refundAmount: 5,
       bookingStatus: 'Cancelled'
     }, 'ci-test');
 
+    const cancelledDeposit = (await database.getBookings()).find(item => item.clientEmail === 'cancelled-deposit@example.invalid')!;
+    await database.recordBookingPayment(cancelledDeposit.id, { amount: 20, component: 'deposit', eventDate: '2026-12-23', paymentMethod: 'Cash', idempotencyKey: 'cancelled-deposit-pay' }, 'ci-test');
+    const cancelledRefunded = (await database.getBookings()).find(item => item.clientEmail === 'cancelled-refunded@example.invalid')!;
+    await database.recordBookingPayment(cancelledRefunded.id, { amount: 20, component: 'deposit', eventDate: '2026-12-26', paymentMethod: 'Cash', idempotencyKey: 'cancelled-refunded-pay' }, 'ci-test');
+    await database.recordBookingRefund(cancelledRefunded.id, { amount: 5, eventDate: '2026-12-27', paymentMethod: 'Cash', idempotencyKey: 'cancelled-refunded-refund' }, 'ci-test');
     await database.createBooking({
       clientName: 'Unpaid Receivable Client',
       clientEmail: 'unpaid-receivable@example.invalid',
@@ -371,15 +384,17 @@ async function main() {
       quoteAmount: 100,
       bookingStatus: 'Confirmed'
     }, 'ci-test');
-    await database.createBooking({
+    const overpaidBooking = await database.createBooking({
       clientName: 'Overpaid Client',
       clientEmail: 'overpaid-client@example.invalid',
       clientPhone: '+233200000005',
       serviceTitle: 'Overpaid active booking',
       date: '2026-12-25',
       quoteAmount: 100,
-      depositAmount: 150,
       bookingStatus: 'Confirmed'
+    }, 'ci-test');
+    await database.recordBookingPayment(overpaidBooking.id, {
+      amount: 150, component: 'deposit', eventDate: '2026-12-25', paymentMethod: 'Bank Transfer', idempotencyKey: 'overpaid-booking-pay'
     }, 'ci-test');
 
     const dashboardStats = await database.getDashboardStats();
