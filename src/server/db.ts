@@ -3350,378 +3350,199 @@ export class Database {
 
   public async getFinanceAnalytics(timeRange: string = 'this_year', customStart?: string, customEnd?: string): Promise<FinanceAnalyticsData> {
     const db = this.getDB();
-    const [bkSnaps, expSnaps] = await Promise.all([
+    const [bookingSnaps, expenseSnaps, eventSnaps] = await Promise.all([
       db.collection('bookings').get(),
-      db.collection('expenses').get()
+      db.collection('expenses').get(),
+      db.collection('financialEvents').get()
     ]);
-
-    const allBookings = bkSnaps.docs.map(d => d.data() as Booking);
-    const allExpenses = expSnaps.docs.map(d => d.data() as Expense);
-
+    const bookings = bookingSnaps.docs.map((doc: any) => doc.data() as Booking);
+    const expenses = expenseSnaps.docs.map((doc: any) => doc.data() as Expense);
+    const events = eventSnaps.docs.map((doc: any) => doc.data() as FinancialEvent);
+    const eventsByBooking = new Set(events.map(event => event.bookingId).filter(Boolean));
     const { startDate, endDate } = resolveDateFilter(timeRange, customStart, customEnd);
-
-    // 1. Monthly Revenue & Expenses (Rolling Last 6 Months)
-    const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const allTime = !startDate && !endDate;
     const now = new Date();
-    const monthlyRevenue: FinanceAnalyticsData['monthlyRevenue'] = [];
+    const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
+    type CashEntry = { booking?: Booking; eventType: 'payment' | 'refund' | 'opening_balance'; component?: string; amount: number; date: string };
+    const cashEntries: CashEntry[] = [];
+    for (const event of events) {
+      if (!['payment', 'refund', 'opening_balance'].includes(event.eventType)) continue;
+      cashEntries.push({
+        booking: event.bookingId ? bookings.find(item => item.id === event.bookingId) : undefined,
+        eventType: event.eventType as CashEntry['eventType'],
+        component: event.component,
+        amount: Number(event.amount || 0),
+        date: event.eventDate || ''
+      });
+    }
+    // Include untouched legacy booking balances as undated opening balances.
+    // Never assign booking creation dates to historical cash movements.
+    for (const booking of bookings) {
+      if (eventsByBooking.has(booking.id)) continue;
+      for (const item of [
+        { component: 'deposit', amount: Number(booking.depositAmount || 0) },
+        { component: 'additional_payment', amount: Number(booking.additionalPayment || 0) },
+        { component: 'final_payment', amount: Number(booking.finalPayment || 0) }
+      ]) {
+        if (item.amount > 0) cashEntries.push({ booking, eventType: 'opening_balance', component: item.component, amount: item.amount, date: '' });
+      }
+      const legacyRefund = Number(booking.refundAmount || 0);
+      if (legacyRefund > 0) cashEntries.push({ booking, eventType: 'refund', amount: legacyRefund, date: '' });
+    }
+    const inRange = (date: string) => date ? isDateInRange(date, startDate, endDate) : allTime;
+    const datedRevenue = (date: string) => cashEntries
+      .filter(entry => entry.date === date && (entry.eventType === 'payment' || entry.eventType === 'refund'))
+      .reduce((sum, entry) => sum + (entry.eventType === 'refund' ? -entry.amount : entry.amount), 0);
+    const datedExpenses = (date: string) => expenses
+      .filter(expense => (expense.date || expense.createdAt?.split('T')[0] || '') === date)
+      .reduce((sum, expense) => sum + Number(expense.amount || 0), 0);
+
+    const monthlyRevenue: FinanceAnalyticsData['monthlyRevenue'] = [];
     for (let i = 5; i >= 0; i--) {
       const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-      const y = d.getFullYear();
-      const m = d.getMonth();
-      const monthKey = `${y}-${String(m + 1).padStart(2, '0')}`;
-      const monthLabel = `${monthNames[m]} ${y}`;
-
-      const mRevenue = allBookings
-        .filter(b => b.bookingStatus !== 'Cancelled' || Number(b.totalPaid || 0) > 0)
-        .filter(b => {
-          const bDate = b.date || (b.createdAt ? b.createdAt.split('T')[0] : '');
-          return bDate.startsWith(monthKey);
-        })
-        .reduce((sum, b) => sum + Number(b.totalPaid || 0), 0);
-
-      const mExpenses = allExpenses
-        .filter(e => {
-          const eDate = e.date || (e.createdAt ? e.createdAt.split('T')[0] : '');
-          return eDate.startsWith(monthKey);
-        })
-        .reduce((sum, e) => sum + Number(e.amount || 0), 0);
-
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      const revenue = cashEntries.filter(entry => entry.date.startsWith(key) && (entry.eventType === 'payment' || entry.eventType === 'refund'))
+        .reduce((sum, entry) => sum + (entry.eventType === 'refund' ? -entry.amount : entry.amount), 0);
+      const monthExpense = expenses.filter(expense => (expense.date || expense.createdAt?.split('T')[0] || '').startsWith(key))
+        .reduce((sum, expense) => sum + Number(expense.amount || 0), 0);
       monthlyRevenue.push({
-        month: monthKey,
-        monthLabel,
-        revenue: Math.round(mRevenue * 100) / 100,
-        expenses: Math.round(mExpenses * 100) / 100,
-        netIncome: Math.round((mRevenue - mExpenses) * 100) / 100
+        month: key, monthLabel: `${monthNames[d.getMonth()]} ${d.getFullYear()}`,
+        revenue: Math.round(revenue * 100) / 100,
+        expenses: Math.round(monthExpense * 100) / 100,
+        netIncome: Math.round((revenue - monthExpense) * 100) / 100
       });
     }
 
-    // 2. Revenue Over Time
     const revenueOverTime: FinanceAnalyticsData['revenueOverTime'] = [];
-
+    const addBucket = (date: string, label: string) => {
+      const revenue = datedRevenue(date);
+      const expense = datedExpenses(date);
+      revenueOverTime.push({
+        date: label, revenue: Math.round(revenue * 100) / 100,
+        expenses: Math.round(expense * 100) / 100,
+        netIncome: Math.round((revenue - expense) * 100) / 100
+      });
+    };
+    const addMonthBucket = (year: number, month: number) => {
+      const key = `${year}-${String(month + 1).padStart(2, '0')}`;
+      const revenue = cashEntries.filter(entry => entry.date.startsWith(key) && (entry.eventType === 'payment' || entry.eventType === 'refund'))
+        .reduce((sum, entry) => sum + (entry.eventType === 'refund' ? -entry.amount : entry.amount), 0);
+      const expense = expenses.filter(item => (item.date || item.createdAt?.split('T')[0] || '').startsWith(key))
+        .reduce((sum, item) => sum + Number(item.amount || 0), 0);
+      revenueOverTime.push({
+        date: `${monthNames[month]} ${year}`,
+        revenue: Math.round(revenue * 100) / 100,
+        expenses: Math.round(expense * 100) / 100,
+        netIncome: Math.round((revenue - expense) * 100) / 100
+      });
+    };
     if (timeRange === 'this_year') {
-      const year = now.getFullYear();
-      for (let m = 0; m < 12; m++) {
-        const monthKey = `${year}-${String(m + 1).padStart(2, '0')}`;
-        const label = `${monthNames[m]} ${year}`;
-
-        const mRevenue = allBookings
-          .filter(b => b.bookingStatus !== 'Cancelled' || Number(b.totalPaid || 0) > 0)
-          .filter(b => {
-            const bDate = b.date || (b.createdAt ? b.createdAt.split('T')[0] : '');
-            return bDate.startsWith(monthKey);
-          })
-          .reduce((sum, b) => sum + Number(b.totalPaid || 0), 0);
-
-        const mExpenses = allExpenses
-          .filter(e => {
-            const eDate = e.date || (e.createdAt ? e.createdAt.split('T')[0] : '');
-            return eDate.startsWith(monthKey);
-          })
-          .reduce((sum, e) => sum + Number(e.amount || 0), 0);
-
-        revenueOverTime.push({
-          date: label,
-          revenue: Math.round(mRevenue * 100) / 100,
-          expenses: Math.round(mExpenses * 100) / 100,
-          netIncome: Math.round((mRevenue - mExpenses) * 100) / 100
-        });
-      }
+      for (let month = 0; month < 12; month++) addMonthBucket(now.getFullYear(), month);
     } else if (timeRange === 'this_month') {
-      const year = now.getFullYear();
-      const month = now.getMonth();
-      const daysInMonth = new Date(year, month + 1, 0).getDate();
-      for (let day = 1; day <= daysInMonth; day++) {
-        const dayKey = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-        const label = `${monthNames[month]} ${String(day).padStart(2, '0')}`;
-
-        const dayRev = allBookings
-          .filter(b => b.bookingStatus !== 'Cancelled' || Number(b.totalPaid || 0) > 0)
-          .filter(b => {
-            const bDate = b.date || (b.createdAt ? b.createdAt.split('T')[0] : '');
-            return bDate === dayKey;
-          })
-          .reduce((sum, b) => sum + Number(b.totalPaid || 0), 0);
-
-        const dayExp = allExpenses
-          .filter(e => {
-            const eDate = e.date || (e.createdAt ? e.createdAt.split('T')[0] : '');
-            return eDate === dayKey;
-          })
-          .reduce((sum, e) => sum + Number(e.amount || 0), 0);
-
-        revenueOverTime.push({
-          date: label,
-          revenue: Math.round(dayRev * 100) / 100,
-          expenses: Math.round(dayExp * 100) / 100,
-          netIncome: Math.round((dayRev - dayExp) * 100) / 100
-        });
+      const days = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+      for (let day = 1; day <= days; day++) {
+        const key = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+        addBucket(key, `${monthNames[now.getMonth()]} ${String(day).padStart(2, '0')}`);
       }
     } else if (timeRange === 'this_week') {
-      const day = now.getDay();
-      const diffToMonday = (day + 6) % 7;
-      const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - diffToMonday);
+      const offset = (now.getDay() + 6) % 7;
+      const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - offset);
+      const weekdays = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
       for (let i = 0; i < 7; i++) {
         const d = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + i);
-        const y = d.getFullYear();
-        const m = d.getMonth();
-        const dayNum = d.getDate();
-        const dayKey = `${y}-${String(m + 1).padStart(2, '0')}-${String(dayNum).padStart(2, '0')}`;
-        const weekdayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-        const label = `${weekdayNames[d.getDay()]} ${monthNames[m]} ${String(dayNum).padStart(2, '0')}`;
-
-        const dayRev = allBookings
-          .filter(b => b.bookingStatus !== 'Cancelled' || Number(b.totalPaid || 0) > 0)
-          .filter(b => {
-            const bDate = b.date || (b.createdAt ? b.createdAt.split('T')[0] : '');
-            return bDate === dayKey;
-          })
-          .reduce((sum, b) => sum + Number(b.totalPaid || 0), 0);
-
-        const dayExp = allExpenses
-          .filter(e => {
-            const eDate = e.date || (e.createdAt ? e.createdAt.split('T')[0] : '');
-            return eDate === dayKey;
-          })
-          .reduce((sum, e) => sum + Number(e.amount || 0), 0);
-
-        revenueOverTime.push({
-          date: label,
-          revenue: Math.round(dayRev * 100) / 100,
-          expenses: Math.round(dayExp * 100) / 100,
-          netIncome: Math.round((dayRev - dayExp) * 100) / 100
-        });
+        const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        addBucket(key, `${weekdays[d.getDay()]} ${monthNames[d.getMonth()]} ${String(d.getDate()).padStart(2, '0')}`);
       }
     } else if (timeRange === 'today') {
-      const dayKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-      const label = `Today (${monthNames[now.getMonth()]} ${now.getDate()})`;
-
-      const dayRev = allBookings
-        .filter(b => b.bookingStatus !== 'Cancelled' || Number(b.totalPaid || 0) > 0)
-        .filter(b => {
-          const bDate = b.date || (b.createdAt ? b.createdAt.split('T')[0] : '');
-          return bDate === dayKey;
-        })
-        .reduce((sum, b) => sum + Number(b.totalPaid || 0), 0);
-
-      const dayExp = allExpenses
-        .filter(e => {
-          const eDate = e.date || (e.createdAt ? e.createdAt.split('T')[0] : '');
-          return eDate === dayKey;
-        })
-        .reduce((sum, e) => sum + Number(e.amount || 0), 0);
-
-      revenueOverTime.push({
-        date: label,
-        revenue: Math.round(dayRev * 100) / 100,
-        expenses: Math.round(dayExp * 100) / 100,
-        netIncome: Math.round((dayRev - dayExp) * 100) / 100
-      });
-    } else if (timeRange === 'last_3_months') {
-      for (let i = 2; i >= 0; i--) {
-        const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-        const y = d.getFullYear();
-        const m = d.getMonth();
-        const monthKey = `${y}-${String(m + 1).padStart(2, '0')}`;
-        const label = `${monthNames[m]} ${y}`;
-
-        const mRevenue = allBookings
-          .filter(b => b.bookingStatus !== 'Cancelled' || Number(b.totalPaid || 0) > 0)
-          .filter(b => {
-            const bDate = b.date || (b.createdAt ? b.createdAt.split('T')[0] : '');
-            return bDate.startsWith(monthKey);
-          })
-          .reduce((sum, b) => sum + Number(b.totalPaid || 0), 0);
-
-        const mExpenses = allExpenses
-          .filter(e => {
-            const eDate = e.date || (e.createdAt ? e.createdAt.split('T')[0] : '');
-            return eDate.startsWith(monthKey);
-          })
-          .reduce((sum, e) => sum + Number(e.amount || 0), 0);
-
-        revenueOverTime.push({
-          date: label,
-          revenue: Math.round(mRevenue * 100) / 100,
-          expenses: Math.round(mExpenses * 100) / 100,
-          netIncome: Math.round((mRevenue - mExpenses) * 100) / 100
-        });
-      }
+      const key = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+      addBucket(key, `Today (${monthNames[now.getMonth()]} ${now.getDate()})`);
     } else {
-      for (let i = 5; i >= 0; i--) {
+      const count = timeRange === 'last_3_months' ? 3 : 6;
+      for (let i = count - 1; i >= 0; i--) {
         const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-        const y = d.getFullYear();
-        const m = d.getMonth();
-        const monthKey = `${y}-${String(m + 1).padStart(2, '0')}`;
-        const label = `${monthNames[m]} ${y}`;
-
-        const mRevenue = allBookings
-          .filter(b => b.bookingStatus !== 'Cancelled' || Number(b.totalPaid || 0) > 0)
-          .filter(b => {
-            const bDate = b.date || (b.createdAt ? b.createdAt.split('T')[0] : '');
-            return bDate.startsWith(monthKey);
-          })
-          .reduce((sum, b) => sum + Number(b.totalPaid || 0), 0);
-
-        const mExpenses = allExpenses
-          .filter(e => {
-            const eDate = e.date || (e.createdAt ? e.createdAt.split('T')[0] : '');
-            return eDate.startsWith(monthKey);
-          })
-          .reduce((sum, e) => sum + Number(e.amount || 0), 0);
-
-        revenueOverTime.push({
-          date: label,
-          revenue: Math.round(mRevenue * 100) / 100,
-          expenses: Math.round(mExpenses * 100) / 100,
-          netIncome: Math.round((mRevenue - mExpenses) * 100) / 100
-        });
+        addMonthBucket(d.getFullYear(), d.getMonth());
       }
     }
 
-    // 3. Revenue by Service
     const serviceMap: Record<string, { revenue: number; count: number }> = {};
     let totalServiceRevenue = 0;
-
-    for (const b of allBookings) {
-      const isCancelled = b.bookingStatus === 'Cancelled';
-      const paid = Number(b.totalPaid || 0);
-      if (isCancelled && paid === 0) continue;
-
-      const bookingDateStr = b.date || (b.createdAt ? b.createdAt.split('T')[0] : '');
-      if (!isDateInRange(bookingDateStr, startDate, endDate)) continue;
-
-      const srv = b.serviceTitle || 'Editorial Shoot';
-      if (!serviceMap[srv]) {
-        serviceMap[srv] = { revenue: 0, count: 0 };
-      }
-      serviceMap[srv].revenue += paid;
-      if (!isCancelled) {
-        serviceMap[srv].count += 1;
-      }
-      totalServiceRevenue += paid;
+    for (const entry of cashEntries) {
+      if (!inRange(entry.date)) continue;
+      const service = entry.booking?.serviceTitle || 'Legacy / Unlinked Booking';
+      if (!serviceMap[service]) serviceMap[service] = { revenue: 0, count: 0 };
+      serviceMap[service].revenue += entry.eventType === 'refund' ? -entry.amount : entry.amount;
+      totalServiceRevenue += entry.eventType === 'refund' ? -entry.amount : entry.amount;
     }
-
+    for (const booking of bookings) {
+      const bookingDate = booking.date || booking.createdAt?.split('T')[0] || '';
+      if (booking.bookingStatus !== 'Cancelled' && isDateInRange(bookingDate, startDate, endDate) && Number(booking.totalPaid || 0) > 0) {
+        const service = booking.serviceTitle || 'Editorial Shoot';
+        if (!serviceMap[service]) serviceMap[service] = { revenue: 0, count: 0 };
+        serviceMap[service].count += 1;
+      }
+    }
     const revenueByService: FinanceAnalyticsData['revenueByService'] = Object.entries(serviceMap)
+      .filter(([, data]) => data.revenue !== 0 || data.count > 0)
       .map(([service, data]) => ({
-        service,
-        revenue: Math.round(data.revenue * 100) / 100,
-        count: data.count,
+        service, revenue: Math.round(data.revenue * 100) / 100, count: data.count,
         percentage: totalServiceRevenue > 0 ? Math.round((data.revenue / totalServiceRevenue) * 100) : 0
-      }))
-      .sort((a, b) => b.revenue - a.revenue);
+      })).sort((a, b) => b.revenue - a.revenue);
 
-    // 4. Expenses by Category
     const categoryMap: Record<string, { amount: number; count: number }> = {};
     let totalCatExpense = 0;
-
-    for (const e of allExpenses) {
-      const expenseDateStr = e.date || (e.createdAt ? e.createdAt.split('T')[0] : '');
-      if (!isDateInRange(expenseDateStr, startDate, endDate)) continue;
-
-      const cat = e.category || 'Other';
-      const amt = Number(e.amount || 0);
-      if (!categoryMap[cat]) {
-        categoryMap[cat] = { amount: 0, count: 0 };
-      }
-      categoryMap[cat].amount += amt;
-      categoryMap[cat].count += 1;
-      totalCatExpense += amt;
+    for (const expense of expenses) {
+      const date = expense.date || expense.createdAt?.split('T')[0] || '';
+      if (!isDateInRange(date, startDate, endDate)) continue;
+      const category = expense.category || 'Other';
+      const amount = Number(expense.amount || 0);
+      if (!categoryMap[category]) categoryMap[category] = { amount: 0, count: 0 };
+      categoryMap[category].amount += amount;
+      categoryMap[category].count += 1;
+      totalCatExpense += amount;
     }
-
     const expensesByCategory: FinanceAnalyticsData['expensesByCategory'] = Object.entries(categoryMap)
       .map(([category, data]) => ({
-        category,
-        amount: Math.round(data.amount * 100) / 100,
-        count: data.count,
+        category, amount: Math.round(data.amount * 100) / 100, count: data.count,
         percentage: totalCatExpense > 0 ? Math.round((data.amount / totalCatExpense) * 100) : 0
-      }))
-      .sort((a, b) => b.amount - a.amount);
+      })).sort((a, b) => b.amount - a.amount);
 
-    // 5. Paid vs Outstanding
-    let paidTotal = 0;
-    let paidCount = 0;
-    let outstandingTotal = 0;
-    let outstandingCount = 0;
-
-    for (const b of allBookings) {
-      const isCancelled = b.bookingStatus === 'Cancelled';
-      const quote = Number(b.quoteAmount || 0);
-      const paid = Number(b.totalPaid || 0);
-      if (isCancelled && paid === 0) continue;
-
-      const bookingDateStr = b.date || (b.createdAt ? b.createdAt.split('T')[0] : '');
-      if (!isDateInRange(bookingDateStr, startDate, endDate)) continue;
-
-      paidTotal += paid;
-      if (!isCancelled) {
-        if (paid >= quote && quote > 0) paidCount++;
-        const out = Math.max(0, quote - paid);
-        if (out > 0) {
-          outstandingTotal += out;
-          outstandingCount++;
-        }
-      }
+    let paidTotal = 0, paidCount = 0, outstandingTotal = 0, outstandingCount = 0;
+    for (const entry of cashEntries) {
+      if (inRange(entry.date)) paidTotal += entry.eventType === 'refund' ? -entry.amount : entry.amount;
     }
-
+    for (const booking of bookings) {
+      if (booking.bookingStatus === 'Cancelled') continue;
+      const bookingDate = booking.date || booking.createdAt?.split('T')[0] || '';
+      if (!isDateInRange(bookingDate, startDate, endDate)) continue;
+      const quote = Number(booking.quoteAmount || 0);
+      const paid = Number(booking.totalPaid || 0);
+      if (quote > 0 && paid >= quote) paidCount++;
+      const outstanding = Math.max(0, quote - paid);
+      if (outstanding > 0) { outstandingTotal += outstanding; outstandingCount++; }
+    }
     const paidVsOutstanding: FinanceAnalyticsData['paidVsOutstanding'] = [
       { name: 'Paid Collections', value: Math.round(paidTotal * 100) / 100, count: paidCount, color: '#10B981' },
       { name: 'Outstanding Balances', value: Math.round(outstandingTotal * 100) / 100, count: outstandingCount, color: '#F59E0B' }
     ];
 
-    // 6. Income Components
-    let totalDeposits = 0;
-    let totalFinal = 0;
-    let totalAdditional = 0;
-    let refundedTotal = 0;
-
-    for (const b of allBookings) {
-      const isCancelled = b.bookingStatus === 'Cancelled';
-      const paid = Number(b.totalPaid || 0);
-      const refund = Number(b.refundAmount || 0);
-      if (isCancelled && paid === 0 && refund === 0) continue;
-
-      const bookingDateStr = b.date || (b.createdAt ? b.createdAt.split('T')[0] : '');
-      if (!isDateInRange(bookingDateStr, startDate, endDate)) continue;
-
-      // Components are intentionally gross payment amounts. Refunds are exposed
-      // separately so gross components can be reconciled to net collections.
-      totalDeposits += Number(b.depositAmount || 0);
-      totalFinal += Number(b.finalPayment || 0);
-      totalAdditional += Number(b.additionalPayment || 0);
-      refundedTotal += refund;
+    let totalDeposits = 0, totalFinal = 0, totalAdditional = 0, refundedTotal = 0;
+    for (const entry of cashEntries) {
+      if (!inRange(entry.date)) continue;
+      if (entry.eventType === 'refund') refundedTotal += entry.amount;
+      else if (entry.component === 'deposit') totalDeposits += entry.amount;
+      else if (entry.component === 'final_payment') totalFinal += entry.amount;
+      else if (entry.component === 'additional_payment') totalAdditional += entry.amount;
     }
     const totalCollected = totalDeposits + totalFinal + totalAdditional;
-
     const incomeComponents: FinanceAnalyticsData['incomeComponents'] = [
-      {
-        name: 'Deposit Payments',
-        value: Math.round(totalDeposits * 100) / 100,
-        percentage: totalCollected > 0 ? Math.round((totalDeposits / totalCollected) * 100) : 0,
-        color: '#D4AF37'
-      },
-      {
-        name: 'Final Balance Payments',
-        value: Math.round(totalFinal * 100) / 100,
-        percentage: totalCollected > 0 ? Math.round((totalFinal / totalCollected) * 100) : 0,
-        color: '#10B981'
-      },
-      {
-        name: 'Additional Shoot Payments',
-        value: Math.round(totalAdditional * 100) / 100,
-        percentage: totalCollected > 0 ? Math.round((totalAdditional / totalCollected) * 100) : 0,
-        color: '#6366F1'
-      }
+      { name: 'Deposit Payments', value: Math.round(totalDeposits * 100) / 100, percentage: totalCollected > 0 ? Math.round((totalDeposits / totalCollected) * 100) : 0, color: '#D4AF37' },
+      { name: 'Final Balance Payments', value: Math.round(totalFinal * 100) / 100, percentage: totalCollected > 0 ? Math.round((totalFinal / totalCollected) * 100) : 0, color: '#10B981' },
+      { name: 'Additional Shoot Payments', value: Math.round(totalAdditional * 100) / 100, percentage: totalCollected > 0 ? Math.round((totalAdditional / totalCollected) * 100) : 0, color: '#6366F1' }
     ];
-
     return {
-      revenueOverTime,
-      monthlyRevenue,
-      revenueByService,
-      expensesByCategory,
-      paidVsOutstanding,
-      incomeComponents,
-      refundedTotal: Math.round(refundedTotal * 100) / 100
+      revenueOverTime, monthlyRevenue, revenueByService, expensesByCategory,
+      paidVsOutstanding, incomeComponents, refundedTotal: Math.round(refundedTotal * 100) / 100
     };
   }
 
