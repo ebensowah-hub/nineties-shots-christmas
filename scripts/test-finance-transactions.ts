@@ -431,7 +431,7 @@ async function main() {
     );
     const protectedBooking = await database.getBookingById(booking.id);
     assert.ok(protectedBooking, 'quoted/paid booking must remain in the ledger after a delete attempt');
-    assert.equal(protectedBooking?.totalPaid, 60);
+    assert.equal(protectedBooking?.totalPaid, 55, 'delete rejection must preserve the post-refund net payment');
 
     const zeroValueDraft = await database.createBooking({
       clientName: 'Finance Test Client',
@@ -490,7 +490,7 @@ async function main() {
     const clientsAfterDelete = await database.getClients('finance-test@example.invalid');
     assert.equal(clientsAfterDelete[0].bookingsCount, 1);
     assert.equal(clientsAfterDelete[0].completedShootsCount, 1);
-    assert.equal(clientsAfterDelete[0].totalRevenue, 60);
+    assert.equal(clientsAfterDelete[0].totalRevenue, 55, 'client aggregate must retain the recorded refund');
 
     // Concurrent updates to separate payment fields must not overwrite each
     // other or drift the associated client's financial aggregate.
