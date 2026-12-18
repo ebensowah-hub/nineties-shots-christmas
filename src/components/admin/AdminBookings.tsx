@@ -81,6 +81,7 @@ export const AdminBookings: React.FC<AdminBookingsProps> = ({
   const [eventMethod, setEventMethod] = useState('Mobile Money');
   const [eventReference, setEventReference] = useState('');
   const [eventNotes, setEventNotes] = useState('');
+  const [eventIdempotencyKey, setEventIdempotencyKey] = useState(() => crypto.randomUUID());
   const [newNotes, setNewNotes] = useState('');
   const [actionLoading, setActionLoading] = useState(false);
 
@@ -706,19 +707,20 @@ export const AdminBookings: React.FC<AdminBookingsProps> = ({
                   <button type="button" onClick={() => setEventKind('refund')} className={`px-3 py-2 border text-[10px] uppercase ${eventKind === 'refund' ? 'bg-rose-800 border-rose-700 text-white' : 'border-neutral-700 text-neutral-400'}`}>Record Refund</button>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div className="space-y-1"><label className="text-[10px] text-neutral-400 uppercase">Amount (GH₵)</label><input type="number" min="0.01" step="0.01" value={eventAmount} onChange={e => setEventAmount(e.target.value)} className="w-full bg-neutral-950 border border-neutral-800 p-2 text-white" /></div>
-                  <div className="space-y-1"><label className="text-[10px] text-neutral-400 uppercase">Actual {eventKind === 'payment' ? 'Payment' : 'Refund'} Date</label><input type="date" value={eventDate} onChange={e => setEventDate(e.target.value)} className="w-full bg-neutral-950 border border-neutral-800 p-2 text-white" /></div>
-                  {eventKind === 'payment' && <div className="space-y-1"><label className="text-[10px] text-neutral-400 uppercase">Payment Component</label><select value={eventComponent} onChange={e => setEventComponent(e.target.value as any)} className="w-full bg-neutral-950 border border-neutral-800 p-2 text-white"><option value="deposit">Deposit</option><option value="additional_payment">Additional</option><option value="final_payment">Final payment</option></select></div>}
-                  <div className="space-y-1"><label className="text-[10px] text-neutral-400 uppercase">Method</label><select value={eventMethod} onChange={e => setEventMethod(e.target.value)} className="w-full bg-neutral-950 border border-neutral-800 p-2 text-white">{['Mobile Money','Bank Transfer','Cash','Credit/Debit Card','Other'].map(m => <option key={m}>{m}</option>)}</select></div>
-                  <div className="space-y-1"><label className="text-[10px] text-neutral-400 uppercase">Reference / Receipt</label><input value={eventReference} onChange={e => setEventReference(e.target.value)} className="w-full bg-neutral-950 border border-neutral-800 p-2 text-white" /></div>
-                  <div className="space-y-1"><label className="text-[10px] text-neutral-400 uppercase">Notes</label><input value={eventNotes} onChange={e => setEventNotes(e.target.value)} className="w-full bg-neutral-950 border border-neutral-800 p-2 text-white" /></div>
+                  <div className="space-y-1"><label className="text-[10px] text-neutral-400 uppercase">Amount (GH₵)</label><input type="number" min="0.01" step="0.01" value={eventAmount} onChange={e => { setEventAmount(e.target.value); setEventIdempotencyKey(crypto.randomUUID()); }} className="w-full bg-neutral-950 border border-neutral-800 p-2 text-white" /></div>
+                  <div className="space-y-1"><label className="text-[10px] text-neutral-400 uppercase">Actual {eventKind === 'payment' ? 'Payment' : 'Refund'} Date</label><input type="date" value={eventDate} onChange={e => { setEventDate(e.target.value); setEventIdempotencyKey(crypto.randomUUID()); }} className="w-full bg-neutral-950 border border-neutral-800 p-2 text-white" /></div>
+                  {eventKind === 'payment' && <div className="space-y-1"><label className="text-[10px] text-neutral-400 uppercase">Payment Component</label><select value={eventComponent} onChange={e => { setEventComponent(e.target.value as any); setEventIdempotencyKey(crypto.randomUUID()); }} className="w-full bg-neutral-950 border border-neutral-800 p-2 text-white"><option value="deposit">Deposit</option><option value="additional_payment">Additional</option><option value="final_payment">Final payment</option></select></div>}
+                  <div className="space-y-1"><label className="text-[10px] text-neutral-400 uppercase">Method</label><select value={eventMethod} onChange={e => { setEventMethod(e.target.value); setEventIdempotencyKey(crypto.randomUUID()); }} className="w-full bg-neutral-950 border border-neutral-800 p-2 text-white">{['Mobile Money','Bank Transfer','Cash','Credit/Debit Card','Other'].map(m => <option key={m}>{m}</option>)}</select></div>
+                  <div className="space-y-1"><label className="text-[10px] text-neutral-400 uppercase">Reference / Receipt</label><input value={eventReference} onChange={e => { setEventReference(e.target.value); setEventIdempotencyKey(crypto.randomUUID()); }} className="w-full bg-neutral-950 border border-neutral-800 p-2 text-white" /></div>
+                  <div className="space-y-1"><label className="text-[10px] text-neutral-400 uppercase">Notes</label><input value={eventNotes} onChange={e => { setEventNotes(e.target.value); setEventIdempotencyKey(crypto.randomUUID()); }} className="w-full bg-neutral-950 border border-neutral-800 p-2 text-white" /></div>
                 </div>
                 <button type="button" disabled={actionLoading || !eventAmount || Number(eventAmount) <= 0} onClick={async () => {
                   try {
                     setActionLoading(true);
                     const payload = { amount: Number(eventAmount), eventDate, paymentMethod: eventMethod, reference: eventReference || undefined, notes: eventNotes || undefined };
-                    if (eventKind === 'payment') await recordBookingPayment(selectedBooking.id, { ...payload, component: eventComponent });
-                    else await recordBookingRefund(selectedBooking.id, payload);
+                    if (eventKind === 'payment') await recordBookingPayment(selectedBooking.id, { ...payload, component: eventComponent, idempotencyKey: eventIdempotencyKey });
+                    else await recordBookingRefund(selectedBooking.id, { ...payload, idempotencyKey: eventIdempotencyKey });
+                    setEventIdempotencyKey(crypto.randomUUID());
                     await onUpdateBooking(selectedBooking.id, { bookingStatus: selectedBooking.bookingStatus });
                     setEventAmount(''); setEventReference(''); setEventNotes('');
                   } catch (err: any) { window.alert(err.message || 'Unable to record financial event.'); }
