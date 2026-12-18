@@ -1039,7 +1039,7 @@ export class Database {
         if (!bcrypt.compareSync(plainPassword, admin.passwordHash)) {
           return { success: false, error: 'Invalid credentials' };
         }
-        const session: Session = { id: hashSessionToken(token), userId: admin.id, username: admin.username, createdAt, expiresAt };
+        const session: Session = { id: hashSessionToken(token), userId: admin.id, username: admin.username, createdAt, expiresAt, sessionVersion: Number(admin.sessionVersion || 0) };
         const audit = this.buildAuditLog('Admin Login', admin.username, 'auth', admin.id, 'Successful administrator login');
         transaction.set(firestore.collection('sessions').doc(session.id), sanitizeForFirestore(session));
         transaction.update(adminDoc.ref, { lastLoginAt: createdAt });
@@ -1112,6 +1112,10 @@ export class Database {
       if (!adminSnap.exists) return null;
 
       const admin = adminSnap.data() as StoredAdminUser;
+      if (Number(session.sessionVersion || 0) !== Number(admin.sessionVersion || 0)) {
+        await sessionRef.delete();
+        return null;
+      }
       const { passwordHash: _, ...safeUser } = admin;
       return {
         ...safeUser,
@@ -1136,31 +1140,59 @@ export class Database {
   }
 
   public async revokeAllSessions(userId: string, adminUsername: string = 'admin'): Promise<number> {
+    const db = this.getDB();
+    let sessionDocs: any[] = [];
     if (isStrictStorageMode()) {
-      return this.runProductionTransaction(async (transaction, firestore) => {
-        const sessionsSnap = await transaction.get(firestore.collection('sessions'));
-        const userSessions = sessionsSnap.docs.filter((doc: any) => (doc.data() as Session).userId === userId);
+      if (!this.firestore || !this.firestoreAvailable) {
+        const error: any = new Error('Durable Firestore storage is unavailable; sessions were not changed.');
+        error.code = 'STORAGE_UNAVAILABLE';
+        throw error;
+      }
+      const snapshot = await this.firestore.collection('sessions').where('userId', '==', userId).get();
+      sessionDocs = snapshot.docs;
+      const invalidatedCount = sessionDocs.length;
+      await this.runProductionTransaction(async (transaction, firestore) => {
+        const adminRef = firestore.collection('adminUsers').doc(userId);
+        const adminSnap = await transaction.get(adminRef);
+        if (!adminSnap.exists) { const error: any = new Error('Administrator not found.'); error.code = 'RECORD_NOT_FOUND'; throw error; }
+        const admin = adminSnap.data() as StoredAdminUser;
         const audit = this.buildAuditLog(
           'Revoke All Sessions', adminUsername, 'auth', userId,
-          `Revoked ${userSessions.length} active sessions`
+          `Invalidated ${invalidatedCount} sessions by advancing the administrator session version`
         );
-        userSessions.forEach((doc: any) => transaction.delete(doc.ref));
+        transaction.update(adminRef, { sessionVersion: Number(admin.sessionVersion || 0) + 1 });
         transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
-        return userSessions.length;
       });
+      // Version advancement invalidates every old session immediately. Physical
+      // cleanup is best-effort and chunked below Firestore's 500-write limit.
+      for (let i = 0; i < sessionDocs.length; i += 499) {
+        try {
+          const batch = this.firestore.batch();
+          sessionDocs.slice(i, i + 499).forEach(doc => batch.delete(doc.ref));
+          await batch.commit();
+        } catch (err: any) {
+          console.warn('[DB] Session cleanup batch failed; stale sessions remain invalid by version:', err?.message || err);
+          break;
+        }
+      }
+      return invalidatedCount;
     }
-    const db = this.getDB();
-    const sessionsSnaps = await db.collection('sessions').get();
-    const userSessions = sessionsSnaps.docs.filter(d => (d.data() as Session).userId === userId);
 
-    if (userSessions.length > 0) {
+    const adminRef = db.collection('adminUsers').doc(userId);
+    const adminSnap = await adminRef.get();
+    if (!adminSnap.exists) { const error: any = new Error('Administrator not found.'); error.code = 'RECORD_NOT_FOUND'; throw error; }
+    const admin = adminSnap.data() as StoredAdminUser;
+    const sessionsSnaps = await db.collection('sessions').get();
+    sessionDocs = sessionsSnaps.docs.filter((doc: any) => (doc.data() as Session).userId === userId);
+    await adminRef.update({ sessionVersion: Number(admin.sessionVersion || 0) + 1 });
+    await this.addAuditLog('Revoke All Sessions', adminUsername, 'auth', userId,
+      `Invalidated ${sessionDocs.length} sessions by advancing the administrator session version`);
+    for (let i = 0; i < sessionDocs.length; i += 499) {
       const batch = db.batch();
-      userSessions.forEach(d => batch.delete(d.ref));
+      sessionDocs.slice(i, i + 499).forEach(doc => batch.delete(doc.ref));
       await batch.commit();
     }
-
-    await this.addAuditLog('Revoke All Sessions', adminUsername, 'auth', userId, `Revoked ${userSessions.length} active sessions`);
-    return userSessions.length;
+    return sessionDocs.length;
   }
 
   public async updateAdminPassword(
@@ -1169,9 +1201,7 @@ export class Database {
     newPlain: string,
     adminUsername: string
   ): Promise<{ success: boolean; error?: string; newToken?: string; user?: AdminUser }> {
-    if (!newPlain || newPlain.length < 8) {
-      return { success: false, error: 'New password must be at least 8 characters long' };
-    }
+    if (!newPlain || newPlain.length < 8) return { success: false, error: 'New password must be at least 8 characters long' };
     if (isStrictStorageMode()) {
       const newHash = bcrypt.hashSync(newPlain, bcrypt.genSaltSync(10));
       const newToken = crypto.randomBytes(32).toString('hex');
@@ -1182,95 +1212,48 @@ export class Database {
         const adminSnap = await transaction.get(adminRef);
         if (!adminSnap.exists) return { success: false, error: 'Administrator not found' };
         const admin = adminSnap.data() as StoredAdminUser;
-        if (!bcrypt.compareSync(currentPlain, admin.passwordHash)) {
-          return { success: false, error: 'Current password is incorrect' };
-        }
-        const sessionsSnap = await transaction.get(firestore.collection('sessions'));
-        const audit = this.buildAuditLog(
-          'Password Changed', adminUsername, 'auth', admin.id,
-          'Admin password successfully updated and existing sessions invalidated'
-        );
-        transaction.update(adminRef, { passwordHash: newHash, mustChangePassword: false });
-        sessionsSnap.docs
-          .filter((doc: any) => (doc.data() as Session).userId === userId)
-          .forEach((doc: any) => transaction.delete(doc.ref));
+        if (!bcrypt.compareSync(currentPlain, admin.passwordHash)) return { success: false, error: 'Current password is incorrect' };
+        const nextSessionVersion = Number(admin.sessionVersion || 0) + 1;
+        const audit = this.buildAuditLog('Password Changed', adminUsername, 'auth', admin.id,
+          'Admin password updated; prior sessions invalidated by session-version rotation');
+        transaction.update(adminRef, { passwordHash: newHash, mustChangePassword: false, sessionVersion: nextSessionVersion });
         const sessionId = hashSessionToken(newToken);
         transaction.set(firestore.collection('sessions').doc(sessionId), sanitizeForFirestore({
-          id: sessionId,
-          userId: admin.id,
-          username: admin.username,
-          createdAt: now,
-          expiresAt
+          id: sessionId, userId: admin.id, username: admin.username, createdAt: now, expiresAt,
+          sessionVersion: nextSessionVersion
         }));
         transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
         const { passwordHash: _, ...userSafe } = admin;
-        return {
-          success: true,
-          newToken,
-          user: { ...userSafe, mustChangePassword: false }
-        };
+        return { success: true, newToken, user: { ...userSafe, mustChangePassword: false } };
       });
     }
     const db = this.getDB();
     const adminRef = db.collection('adminUsers').doc(userId);
     const adminSnap = await adminRef.get();
     if (!adminSnap.exists) return { success: false, error: 'Administrator not found' };
-
     const admin = adminSnap.data() as StoredAdminUser;
-    if (!bcrypt.compareSync(currentPlain, admin.passwordHash)) {
-      return { success: false, error: 'Current password is incorrect' };
-    }
-
-    if (!newPlain || newPlain.length < 8) {
-      return { success: false, error: 'New password must be at least 8 characters long' };
-    }
-
+    if (!bcrypt.compareSync(currentPlain, admin.passwordHash)) return { success: false, error: 'Current password is incorrect' };
     const newHash = bcrypt.hashSync(newPlain, bcrypt.genSaltSync(10));
-    await adminRef.update({
-      passwordHash: newHash,
-      mustChangePassword: false
-    });
-
-    // Invalidate all existing sessions for this admin
-    const sessionsSnaps = await db.collection('sessions').get();
-    const userSessions = sessionsSnaps.docs.filter(d => (d.data() as Session).userId === userId);
-    if (userSessions.length > 0) {
-      const batch = db.batch();
-      userSessions.forEach(d => batch.delete(d.ref));
-      await batch.commit();
-    }
-
-    // Create a fresh new valid session
+    const nextSessionVersion = Number(admin.sessionVersion || 0) + 1;
+    await adminRef.update({ passwordHash: newHash, mustChangePassword: false, sessionVersion: nextSessionVersion });
     const newToken = crypto.randomBytes(32).toString('hex');
+    const now = new Date().toISOString();
     const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
     const sessionId = hashSessionToken(newToken);
     await db.collection('sessions').doc(sessionId).set(sanitizeForFirestore({
-      id: sessionId,
-      userId: admin.id,
-      username: admin.username,
-      createdAt: new Date().toISOString(),
-      expiresAt
+      id: sessionId, userId: admin.id, username: admin.username, createdAt: now, expiresAt,
+      sessionVersion: nextSessionVersion
     }));
-
-    await this.addAuditLog('Password Changed', adminUsername, 'auth', admin.id, 'Admin password successfully updated and existing sessions invalidated');
-
+    await this.addAuditLog('Password Changed', adminUsername, 'auth', admin.id,
+      'Admin password updated; prior sessions invalidated by session-version rotation');
     const { passwordHash: _, ...userSafe } = admin;
-    return {
-      success: true,
-      newToken,
-      user: {
-        ...userSafe,
-        mustChangePassword: false
-      }
-    };
+    return { success: true, newToken, user: { ...userSafe, mustChangePassword: false } };
   }
 
   public async resetAdminPassword(newPlain: string, adminUsername: string = 'admin'): Promise<boolean> {
-    if (!newPlain || newPlain.length < 8) {
-      throw new Error('Password must be at least 8 characters long');
-    }
+    if (!newPlain || newPlain.length < 8) throw new Error('Password must be at least 8 characters long');
+    const newHash = bcrypt.hashSync(newPlain, bcrypt.genSaltSync(10));
     if (isStrictStorageMode()) {
-      const newHash = bcrypt.hashSync(newPlain, bcrypt.genSaltSync(10));
       return this.runProductionTransaction(async (transaction, firestore) => {
         const adminSnaps = await transaction.get(firestore.collection('adminUsers'));
         const adminDoc = adminSnaps.docs.find((doc: any) =>
@@ -1278,38 +1261,27 @@ export class Database {
         );
         if (!adminDoc) return false;
         const admin = adminDoc.data() as StoredAdminUser;
-        const sessionsSnap = await transaction.get(firestore.collection('sessions'));
-        const audit = this.buildAuditLog(
-          'Admin Password Reset', admin.username, 'auth', admin.id,
-          'Administrator password reset via server CLI/recovery'
-        );
-        transaction.update(adminDoc.ref, { passwordHash: newHash, mustChangePassword: false });
-        sessionsSnap.docs.forEach((doc: any) => transaction.delete(doc.ref));
+        const audit = this.buildAuditLog('Admin Password Reset', admin.username, 'auth', admin.id,
+          'Administrator password reset; all previous sessions invalidated by session-version rotation');
+        transaction.update(adminDoc.ref, {
+          passwordHash: newHash, mustChangePassword: false,
+          sessionVersion: Number(admin.sessionVersion || 0) + 1
+        });
         transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
         return true;
       });
     }
     const db = this.getDB();
     const adminSnaps = await db.collection('adminUsers').get();
-    const admins = adminSnaps.docs.map(d => d.data() as StoredAdminUser);
-    const admin = admins.find(u => u.username.toLowerCase() === adminUsername.toLowerCase());
+    const admin = adminSnaps.docs.map((doc: any) => doc.data() as StoredAdminUser)
+      .find(user => user.username.toLowerCase() === adminUsername.toLowerCase());
     if (!admin) return false;
-
-    const newHash = bcrypt.hashSync(newPlain, bcrypt.genSaltSync(10));
     await db.collection('adminUsers').doc(admin.id).update({
-      passwordHash: newHash,
-      mustChangePassword: false
+      passwordHash: newHash, mustChangePassword: false,
+      sessionVersion: Number(admin.sessionVersion || 0) + 1
     });
-
-    // Invalidate all active sessions
-    const sessionsSnaps = await db.collection('sessions').get();
-    if (!sessionsSnaps.empty) {
-      const batch = db.batch();
-      sessionsSnaps.docs.forEach(d => batch.delete(d.ref));
-      await batch.commit();
-    }
-
-    await this.addAuditLog('Admin Password Reset', admin.username, 'auth', admin.id, 'Administrator password reset via server CLI/recovery');
+    await this.addAuditLog('Admin Password Reset', admin.username, 'auth', admin.id,
+      'Administrator password reset; all previous sessions invalidated by session-version rotation');
     return true;
   }
 
