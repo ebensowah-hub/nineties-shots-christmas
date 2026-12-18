@@ -68,10 +68,6 @@ function sendOperationError(res: Response, err: any, fallbackMessage: string): v
     res.status(409).json({ error: 'CLIENT_LINK_REVIEW_REQUIRED', message: err.message || 'This legacy booking needs an explicit client-link review before deletion.' });
     return;
   }
-  if (code === 'FINANCIAL_RECORD_LOCKED') {
-    res.status(409).json({ error: 'FINANCIAL_RECORD_LOCKED', message: err.message || 'This booking has financial history and cannot be deleted.' });
-    return;
-  }
   if (code === 'RECORD_NOT_FOUND') {
     res.status(409).json({ error: 'RELATED_RECORD_MISSING', message: err.message || 'A related record is missing; no changes were accepted.' });
     return;
@@ -90,6 +86,21 @@ async function startServer() {
   } else {
     throw new Error('TRUST_PROXY_HOPS must be a non-negative integer.');
   }
+
+  // Baseline browser security headers. HSTS is emitted only when Express
+  // recognizes the request as HTTPS through the configured trusted proxy.
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
+    res.setHeader('X-Download-Options', 'noopen');
+    res.setHeader('Content-Security-Policy-Report-Only',
+      "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'self' https://aistudio.google.com; img-src 'self' data: blob: https://res.cloudinary.com; font-src 'self' data: https://fonts.gstatic.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; script-src 'self' 'unsafe-inline'; connect-src 'self' https: wss:");
+    if (req.secure) res.setHeader('Strict-Transport-Security', 'max-age=15552000');
+    next();
+  });
+
   const rawPort = process.env.PORT;
   const nginxPort = process.env.NGINX_PORT ? parseInt(process.env.NGINX_PORT, 10) : null;
   const isBehindNginxProxy = Boolean(nginxPort && (process.env.CONTROL_PLANE_PORT || process.env.DEFAULT_APP_PORT));
