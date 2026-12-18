@@ -33,7 +33,8 @@ import {
   FinanceOverviewStats,
   FinancialTransaction,
   FinanceAnalyticsData,
-  FinancialEvent
+  FinancialEvent,
+  ExpenseAdjustment
 } from '../types';
 import { portfolioItems as defaultPortfolioItems, heroImage as defaultHero, photographerPortrait as defaultPortrait } from '../data/portfolioData';
 import { servicesData as defaultServices } from '../data/servicesData';
@@ -80,6 +81,7 @@ export interface DatabaseSchema {
   auditLogs: AuditLog[];
   conversionHistory: CurrencyConversionRecord[];
   financialEvents: FinancialEvent[];
+  expenseAdjustments: ExpenseAdjustment[];
 }
 
 function isStrictStorageMode(): boolean {
@@ -321,7 +323,8 @@ export class Database {
     analyticsEvents: [],
     auditLogs: [],
     conversionHistory: [],
-    financialEvents: []
+    financialEvents: [],
+    expenseAdjustments: []
   };
 
   constructor() {
@@ -3102,27 +3105,29 @@ export class Database {
     paymentMethod?: string;
   }): Promise<Expense[]> {
     const db = this.getDB();
-    const snaps = await db.collection('expenses').get();
-    let list = snaps.docs.map(d => d.data() as Expense);
-
+    const [expenseSnaps, adjustmentSnaps] = await Promise.all([
+      db.collection('expenses').get(),
+      db.collection('expenseAdjustments').get()
+    ]);
+    const adjustments = adjustmentSnaps.docs.map((doc: any) => doc.data() as ExpenseAdjustment);
+    let list = expenseSnaps.docs.map((doc: any) => {
+      const expense = doc.data() as Expense;
+      const related = adjustments.filter(item => item.expenseId === expense.id);
+      return {
+        ...expense,
+        adjustedAmount: Math.round((Number(expense.amount || 0) + related.reduce((sum, item) => sum + Number(item.amount || 0), 0) + Number.EPSILON) * 100) / 100,
+        adjustmentCount: related.length
+      };
+    });
     if (filter) {
-      if (filter.category && filter.category !== 'all') {
-        list = list.filter(e => e.category.toLowerCase() === filter.category!.toLowerCase());
-      }
-      if (filter.paymentMethod && filter.paymentMethod !== 'all') {
-        list = list.filter(e => e.paymentMethod.toLowerCase() === filter.paymentMethod!.toLowerCase());
-      }
+      if (filter.category && filter.category !== 'all') list = list.filter(e => e.category.toLowerCase() === filter.category!.toLowerCase());
+      if (filter.paymentMethod && filter.paymentMethod !== 'all') list = list.filter(e => e.paymentMethod.toLowerCase() === filter.paymentMethod!.toLowerCase());
       if (filter.search) {
         const q = filter.search.toLowerCase().trim();
-        list = list.filter(e =>
-          (e.description && e.description.toLowerCase().includes(q)) ||
-          (e.category && e.category.toLowerCase().includes(q)) ||
-          (e.notes && e.notes.toLowerCase().includes(q)) ||
-          (e.receiptRef && e.receiptRef.toLowerCase().includes(q)) ||
-          (e.paymentMethod && e.paymentMethod.toLowerCase().includes(q))
-        );
+        list = list.filter(e => (e.description && e.description.toLowerCase().includes(q)) ||
+          (e.category && e.category.toLowerCase().includes(q)) || (e.notes && e.notes.toLowerCase().includes(q)) ||
+          (e.receiptRef && e.receiptRef.toLowerCase().includes(q)) || (e.paymentMethod && e.paymentMethod.toLowerCase().includes(q)));
       }
-
       let filterStart = filter.startDate;
       let filterEnd = filter.endDate;
       if (filter.timeRange && !filterStart && !filterEnd) {
@@ -3130,22 +3135,25 @@ export class Database {
         filterStart = resolved.startDate;
         filterEnd = resolved.endDate;
       }
-
-      if (filterStart || filterEnd) {
-        list = list.filter(e => {
-          const eDate = e.date || (e.createdAt ? e.createdAt.split('T')[0] : '');
-          return isDateInRange(eDate, filterStart, filterEnd);
-        });
-      }
+      if (filterStart || filterEnd) list = list.filter(e => isDateInRange(e.date || e.createdAt?.split('T')[0] || '', filterStart, filterEnd));
     }
-
     return list.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
   }
 
   public async getExpenseById(id: string): Promise<Expense | null> {
     const db = this.getDB();
-    const snap = await db.collection('expenses').doc(id).get();
-    return snap.exists ? (snap.data() as Expense) : null;
+    const [expenseSnap, adjustmentSnaps] = await Promise.all([
+      db.collection('expenses').doc(id).get(),
+      db.collection('expenseAdjustments').get()
+    ]);
+    if (!expenseSnap.exists) return null;
+    const expense = expenseSnap.data() as Expense;
+    const related = adjustmentSnaps.docs.map((doc: any) => doc.data() as ExpenseAdjustment).filter(item => item.expenseId === id);
+    return {
+      ...expense,
+      adjustedAmount: Math.round((Number(expense.amount || 0) + related.reduce((sum, item) => sum + Number(item.amount || 0), 0) + Number.EPSILON) * 100) / 100,
+      adjustmentCount: related.length
+    };
   }
 
   public async createExpense(
@@ -3222,6 +3230,66 @@ export class Database {
     );
 
     return expense;
+  }
+
+  public async createExpenseAdjustment(
+    expenseId: string,
+    input: { amount: number; date: string; reason: string; paymentMethod: string; reference?: string; notes?: string; idempotencyKey: string },
+    adminUsername: string
+  ): Promise<ExpenseAdjustment> {
+    const amount = Math.round(Number(input.amount) * 100) / 100;
+    if (!Number.isFinite(amount) || amount === 0 || !isValidDateOnly(input.date) ||
+      !String(input.reason || '').trim() || String(input.reason).length > 500 ||
+      !['Mobile Money', 'Bank Transfer', 'Cash', 'Credit/Debit Card', 'Other'].includes(input.paymentMethod) ||
+      String(input.idempotencyKey || '').trim().length < 8 || String(input.idempotencyKey || '').length > 128 ||
+      String(input.reference || '').length > 120 || String(input.notes || '').length > 500) {
+      const error: any = new Error('A non-zero adjustment, valid date, reason, payment method and idempotency key are required.');
+      error.code = 'INVALID_FINANCIAL_VALUE';
+      throw error;
+    }
+    const id = 'exa_' + crypto.createHash('sha256').update(expenseId + ':' + input.idempotencyKey).digest('hex').slice(0, 40);
+    const now = new Date().toISOString();
+    const db = this.getDB();
+    if (isStrictStorageMode()) {
+      return this.runProductionTransaction(async (transaction, firestore) => {
+        const adjustmentRef = firestore.collection('expenseAdjustments').doc(id);
+        const existing = await transaction.get(adjustmentRef);
+        if (existing.exists) return existing.data() as ExpenseAdjustment;
+        const expenseRef = firestore.collection('expenses').doc(expenseId);
+        const expenseSnap = await transaction.get(expenseRef);
+        if (!expenseSnap.exists) { const error: any = new Error('Expense not found.'); error.code = 'RECORD_NOT_FOUND'; throw error; }
+        const adjustmentSnaps = await transaction.get(firestore.collection('expenseAdjustments').where('expenseId', '==', expenseId));
+        const current = Number(expenseSnap.data()?.amount || 0) + adjustmentSnaps.docs.reduce((sum: number, doc: any) => sum + Number(doc.data().amount || 0), 0);
+        const corrected = Math.round((current + amount + Number.EPSILON) * 100) / 100;
+        if (corrected < 0) { const error: any = new Error('Expense adjustments cannot reduce the expense below GH₵0.00.'); error.code = 'INVALID_FINANCIAL_VALUE'; throw error; }
+        const adjustment: ExpenseAdjustment = { id, expenseId, amount, date: input.date, reason: input.reason.trim(), paymentMethod: input.paymentMethod as any, reference: input.reference?.trim() || undefined, notes: input.notes?.trim() || undefined, recordedAt: now, actor: adminUsername, idempotencyKey: input.idempotencyKey };
+        const audit = this.buildAuditLog('Expense Adjusted', adminUsername, 'expense', expenseId, 'Recorded expense adjustment of GH₵' + amount.toFixed(2) + ': ' + adjustment.reason);
+        transaction.set(adjustmentRef, sanitizeForFirestore(adjustment));
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+        return adjustment;
+      });
+    }
+    const adjustmentRef = db.collection('expenseAdjustments').doc(id);
+    const existing = await adjustmentRef.get();
+    if (existing.exists) return existing.data() as ExpenseAdjustment;
+    const expense = await db.collection('expenses').doc(expenseId).get();
+    if (!expense.exists) { const error: any = new Error('Expense not found.'); error.code = 'RECORD_NOT_FOUND'; throw error; }
+    const prior = await db.collection('expenseAdjustments').get();
+    const current = Number(expense.data()?.amount || 0) + prior.docs
+      .map((doc: any) => doc.data() as ExpenseAdjustment)
+      .filter((item: ExpenseAdjustment) => item.expenseId === expenseId)
+      .reduce((sum: number, item: ExpenseAdjustment) => sum + Number(item.amount || 0), 0);
+    if (current + amount < -0.000001) { const error: any = new Error('Expense adjustments cannot reduce the expense below GH₵0.00.'); error.code = 'INVALID_FINANCIAL_VALUE'; throw error; }
+    const adjustment: ExpenseAdjustment = { id, expenseId, amount, date: input.date, reason: input.reason.trim(), paymentMethod: input.paymentMethod as any, reference: input.reference?.trim() || undefined, notes: input.notes?.trim() || undefined, recordedAt: now, actor: adminUsername, idempotencyKey: input.idempotencyKey };
+    await adjustmentRef.set(sanitizeForFirestore(adjustment));
+    await this.addAuditLog('Expense Adjusted', adminUsername, 'expense', expenseId, 'Recorded expense adjustment of GH₵' + amount.toFixed(2) + ': ' + adjustment.reason);
+    return adjustment;
+  }
+
+  public async getExpenseAdjustments(): Promise<ExpenseAdjustment[]> {
+    const snaps = await this.getDB().collection('expenseAdjustments').get();
+    return snaps.docs.map((doc: any) => doc.data() as ExpenseAdjustment)
+      .sort((a, b) => String(b.date).localeCompare(String(a.date)));
   }
 
   public async updateExpense(_id: string, _updates: Partial<Expense>, _adminUsername: string): Promise<Expense | null> {
