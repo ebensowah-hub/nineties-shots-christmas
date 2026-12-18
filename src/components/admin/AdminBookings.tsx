@@ -735,8 +735,6 @@ export const AdminBookings: React.FC<AdminBookingsProps> = ({
               </div>
             </div>
 
-            {/* Footer */}            </div>
-
             {/* Footer */}
             <div className="p-4 border-t border-neutral-900 bg-neutral-900/40 flex items-center justify-between">
               <button
