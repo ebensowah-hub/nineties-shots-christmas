@@ -630,6 +630,18 @@ export async function recordBookingRefund(id: string, input: {
   return data;
 }
 
+export async function recordBookingPaymentReversal(id: string, input: {
+  relatedEventId: string; amount: number; eventDate: string; reason: string; idempotencyKey?: string;
+}): Promise<any> {
+  const res = await fetch(`/api/admin/bookings/${encodeURIComponent(id)}/payment-reversals`, {
+    method: 'POST', headers: getAuthHeaders(),
+    body: JSON.stringify({ ...input, idempotencyKey: input.idempotencyKey || crypto.randomUUID() })
+  });
+  const data = await res.json().catch(() => ({ error: 'Failed to reverse payment entry' }));
+  if (!res.ok) throw new Error(data.message || data.error || 'Failed to reverse payment entry');
+  return data;
+}
+
 export async function getFinancialEvents(): Promise<any[]> {
   const res = await fetch('/api/admin/finance/events', { headers: getAuthHeaders() });
   if (!res.ok) throw new Error('Failed to load immutable financial events');
