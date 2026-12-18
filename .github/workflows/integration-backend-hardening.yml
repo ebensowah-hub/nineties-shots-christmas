@@ -32,6 +32,7 @@ jobs:
       - run: npm run lint
       - run: npm run test:cloudinary-isolation
       - run: npm run test:finance
+      - run: npm run test:login-rate-limit
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
