@@ -235,10 +235,10 @@ export function getManagedCloudinaryPublicId(imageUrl: string, cloudName: string
     if (segments[0] !== cloudName || segments[1] !== 'image' || segments[2] !== 'upload') return null;
 
     let publicPath = segments.slice(3);
-    if (publicPath[0] && /^v\\d+$/.test(publicPath[0])) publicPath = publicPath.slice(1);
+    if (publicPath[0] && /^v\d+$/.test(publicPath[0])) publicPath = publicPath.slice(1);
     if (publicPath.length < 2) return null;
 
-    const publicId = publicPath.join('/').replace(/\\.[A-Za-z0-9]+$/, '');
+    const publicId = publicPath.join('/').replace(/\.[A-Za-z0-9]+$/, '');
     if (!publicId.startsWith(folder + '/')) return null;
     const relativeId = publicId.slice(folder.length + 1);
     if (!relativeId || relativeId.split('/').some((part) => !part || part === '.' || part === '..')) return null;
