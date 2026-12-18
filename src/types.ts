@@ -290,7 +290,7 @@ export interface FinanceOverviewStats {
 export interface FinancialTransaction {
   id: string;
   date: string;
-  type: 'booking_full' | 'deposit' | 'final_payment' | 'additional_payment' | 'refund' | 'expense';
+  type: 'booking_full' | 'deposit' | 'final_payment' | 'additional_payment' | 'refund' | 'expense' | 'adjustment';
   typeLabel: string;
   title: string;
   clientOrPayee: string;
@@ -380,7 +380,7 @@ export interface FinancialEvent {
   bookingId?: string;
   bookingReference?: string;
   clientId?: string;
-  eventType: 'payment' | 'refund' | 'expense_adjustment' | 'opening_balance';
+  eventType: 'payment' | 'refund' | 'payment_reversal' | 'expense_adjustment' | 'opening_balance';
   component?: 'deposit' | 'additional_payment' | 'final_payment';
   amount: number;
   currency: 'GHS';
