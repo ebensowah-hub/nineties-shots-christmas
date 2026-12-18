@@ -3456,7 +3456,7 @@ export class Database {
     let outstandingPayments = 0, paidBookingsCount = 0, totalBookingsCount = 0;
 
     for (const event of events) {
-      if (!['payment', 'refund', 'opening_balance'].includes(event.eventType)) continue;
+      if (!['payment', 'refund', 'payment_reversal', 'opening_balance'].includes(event.eventType)) continue;
       const amount = Number(event.amount || 0);
       const date = event.eventDate || '';
       const inRange = Boolean(date) && isDateInRange(date, startDate, endDate);
@@ -3469,14 +3469,15 @@ export class Database {
         }
         continue;
       }
-      const sign = event.eventType === 'refund' ? -1 : 1;
+      const sign = event.eventType === 'refund' || event.eventType === 'payment_reversal' ? -1 : 1;
       if (inRange || isAllTime) totalRevenue += sign * amount;
       if (event.eventType === 'refund') {
         if (inRange || isAllTime) refundedTotal += amount;
       } else if (inRange || isAllTime) {
-        if (event.component === 'deposit') depositRevenue += amount;
-        else if (event.component === 'final_payment') finalPaymentRevenue += amount;
-        else additionalPaymentRevenue += amount;
+        const componentAmount = sign * amount;
+        if (event.component === 'deposit') depositRevenue += componentAmount;
+        else if (event.component === 'final_payment') finalPaymentRevenue += componentAmount;
+        else additionalPaymentRevenue += componentAmount;
       }
       if (date.startsWith(monthKey)) revenueThisMonth += sign * amount;
       if (date.startsWith(yearKey)) revenueThisYear += sign * amount;
@@ -3588,10 +3589,10 @@ export class Database {
     const now = new Date();
     const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
-    type CashEntry = { booking?: Booking; eventType: 'payment' | 'refund' | 'opening_balance'; component?: string; amount: number; date: string };
+    type CashEntry = { booking?: Booking; eventType: 'payment' | 'refund' | 'payment_reversal' | 'opening_balance'; component?: string; amount: number; date: string };
     const cashEntries: CashEntry[] = [];
     for (const event of events) {
-      if (!['payment', 'refund', 'opening_balance'].includes(event.eventType)) continue;
+      if (!['payment', 'refund', 'payment_reversal', 'opening_balance'].includes(event.eventType)) continue;
       cashEntries.push({
         booking: event.bookingId ? bookings.find(item => item.id === event.bookingId) : undefined,
         eventType: event.eventType as CashEntry['eventType'],
@@ -3616,8 +3617,8 @@ export class Database {
     }
     const inRange = (date: string) => date ? isDateInRange(date, startDate, endDate) : allTime;
     const datedRevenue = (date: string) => cashEntries
-      .filter(entry => entry.date === date && (entry.eventType === 'payment' || entry.eventType === 'refund'))
-      .reduce((sum, entry) => sum + (entry.eventType === 'refund' ? -entry.amount : entry.amount), 0);
+      .filter(entry => entry.date === date && (entry.eventType === 'payment' || entry.eventType === 'refund' || entry.eventType === 'payment_reversal'))
+      .reduce((sum, entry) => sum + (entry.eventType === 'refund' || entry.eventType === 'payment_reversal' ? -entry.amount : entry.amount), 0);
     const datedExpenses = (date: string) => expenses
       .filter(expense => (expense.date || expense.createdAt?.split('T')[0] || '') === date)
       .reduce((sum, expense) => sum + Number(expense.amount || 0), 0)
@@ -3627,8 +3628,8 @@ export class Database {
     for (let i = 5; i >= 0; i--) {
       const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
       const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-      const revenue = cashEntries.filter(entry => entry.date.startsWith(key) && (entry.eventType === 'payment' || entry.eventType === 'refund'))
-        .reduce((sum, entry) => sum + (entry.eventType === 'refund' ? -entry.amount : entry.amount), 0);
+      const revenue = cashEntries.filter(entry => entry.date.startsWith(key) && (entry.eventType === 'payment' || entry.eventType === 'refund' || entry.eventType === 'payment_reversal'))
+        .reduce((sum, entry) => sum + (entry.eventType === 'refund' || entry.eventType === 'payment_reversal' ? -entry.amount : entry.amount), 0);
       const monthExpense = expenses.filter(expense => (expense.date || expense.createdAt?.split('T')[0] || '').startsWith(key))
         .reduce((sum, expense) => sum + Number(expense.amount || 0), 0)
         + expenseAdjustments.filter(item => item.date.startsWith(key)).reduce((sum, item) => sum + Number(item.amount || 0), 0);
@@ -3652,8 +3653,8 @@ export class Database {
     };
     const addMonthBucket = (year: number, month: number) => {
       const key = `${year}-${String(month + 1).padStart(2, '0')}`;
-      const revenue = cashEntries.filter(entry => entry.date.startsWith(key) && (entry.eventType === 'payment' || entry.eventType === 'refund'))
-        .reduce((sum, entry) => sum + (entry.eventType === 'refund' ? -entry.amount : entry.amount), 0);
+      const revenue = cashEntries.filter(entry => entry.date.startsWith(key) && (entry.eventType === 'payment' || entry.eventType === 'refund' || entry.eventType === 'payment_reversal'))
+        .reduce((sum, entry) => sum + (entry.eventType === 'refund' || entry.eventType === 'payment_reversal' ? -entry.amount : entry.amount), 0);
       const expense = expenses.filter(item => (item.date || item.createdAt?.split('T')[0] || '').startsWith(key))
         .reduce((sum, item) => sum + Number(item.amount || 0), 0)
         + expenseAdjustments.filter(item => item.date.startsWith(key)).reduce((sum, item) => sum + Number(item.amount || 0), 0);
@@ -3698,8 +3699,8 @@ export class Database {
       if (!inRange(entry.date)) continue;
       const service = entry.booking?.serviceTitle || 'Legacy / Unlinked Booking';
       if (!serviceMap[service]) serviceMap[service] = { revenue: 0, count: 0 };
-      serviceMap[service].revenue += entry.eventType === 'refund' ? -entry.amount : entry.amount;
-      totalServiceRevenue += entry.eventType === 'refund' ? -entry.amount : entry.amount;
+      serviceMap[service].revenue += entry.eventType === 'refund' || entry.eventType === 'payment_reversal' ? -entry.amount : entry.amount;
+      totalServiceRevenue += entry.eventType === 'refund' || entry.eventType === 'payment_reversal' ? -entry.amount : entry.amount;
     }
     for (const booking of bookings) {
       const bookingDate = booking.date || booking.createdAt?.split('T')[0] || '';
@@ -3744,7 +3745,7 @@ export class Database {
 
     let paidTotal = 0, paidCount = 0, outstandingTotal = 0, outstandingCount = 0;
     for (const entry of cashEntries) {
-      if (inRange(entry.date)) paidTotal += entry.eventType === 'refund' ? -entry.amount : entry.amount;
+      if (inRange(entry.date)) paidTotal += entry.eventType === 'refund' || entry.eventType === 'payment_reversal' ? -entry.amount : entry.amount;
     }
     for (const booking of bookings) {
       if (booking.bookingStatus === 'Cancelled') continue;
@@ -3765,9 +3766,9 @@ export class Database {
     for (const entry of cashEntries) {
       if (!inRange(entry.date)) continue;
       if (entry.eventType === 'refund') refundedTotal += entry.amount;
-      else if (entry.component === 'deposit') totalDeposits += entry.amount;
-      else if (entry.component === 'final_payment') totalFinal += entry.amount;
-      else if (entry.component === 'additional_payment') totalAdditional += entry.amount;
+      else if (entry.component === 'deposit') totalDeposits += entry.eventType === 'payment_reversal' ? -entry.amount : entry.amount;
+      else if (entry.component === 'final_payment') totalFinal += entry.eventType === 'payment_reversal' ? -entry.amount : entry.amount;
+      else if (entry.component === 'additional_payment') totalAdditional += entry.eventType === 'payment_reversal' ? -entry.amount : entry.amount;
     }
     const totalCollected = totalDeposits + totalFinal + totalAdditional;
     const incomeComponents: FinanceAnalyticsData['incomeComponents'] = [
@@ -3810,8 +3811,9 @@ export class Database {
       if (!['payment', 'refund', 'opening_balance'].includes(event.eventType)) continue;
       const booking = event.bookingId ? bookings.find(item => item.id === event.bookingId) : undefined;
       const isRefund = event.eventType === 'refund';
+      const isReversal = event.eventType === 'payment_reversal';
       const isOpening = event.eventType === 'opening_balance' || Boolean(event.legacyDateUnknown);
-      const type: FinancialTransaction['type'] = isRefund ? 'refund'
+      const type: FinancialTransaction['type'] = isReversal ? 'adjustment' : isRefund ? 'refund'
         : event.component === 'deposit' ? 'deposit'
         : event.component === 'final_payment' ? 'final_payment'
         : 'additional_payment';
@@ -3819,16 +3821,17 @@ export class Database {
         id: event.id,
         date: event.eventDate || '',
         type,
-        typeLabel: isRefund && isOpening ? 'Legacy refund · date unknown' : isOpening ? 'Legacy opening balance · date unknown' : isRefund ? 'Refund' : event.component === 'deposit' ? 'Deposit Payment' : event.component === 'final_payment' ? 'Final Payment' : 'Additional Payment',
-        title: (isRefund ? 'Refund — ' : isOpening ? 'Legacy opening balance — ' : 'Payment — ') + (booking?.serviceTitle || 'Booking'),
+        typeLabel: isRefund && isOpening ? 'Legacy refund · date unknown' : isOpening ? 'Legacy opening balance · date unknown' : isReversal ? 'Payment Reversal' : isRefund ? 'Refund' : event.component === 'deposit' ? 'Deposit Payment' : event.component === 'final_payment' ? 'Final Payment' : 'Additional Payment',
+        title: (isRefund ? 'Refund — ' : isReversal ? 'Payment reversal — ' : isOpening ? 'Legacy opening balance — ' : 'Payment — ') + (booking?.serviceTitle || 'Booking'),
         clientOrPayee: booking?.clientName || event.bookingReference || 'Legacy client',
         serviceOrCategory: booking?.serviceTitle || 'Booking',
-        amount: isRefund ? -Number(event.amount || 0) : Number(event.amount || 0),
+        amount: isRefund || isReversal ? -Number(event.amount || 0) : Number(event.amount || 0),
         status: isRefund ? 'Refunded' : (booking?.paymentStatus || 'Paid'),
         paymentMethod: event.paymentMethod,
         notes: [
           event.reference ? 'Reference: ' + event.reference : '',
           event.notes || '',
+          event.relatedEventId ? 'Original payment event: ' + event.relatedEventId : '',
           event.legacyDateUnknown ? 'Historical transaction date and payment method unavailable; this is an undated opening balance.' : '',
           'Recorded by ' + event.actor,
           'Recorded at ' + event.recordedAt
