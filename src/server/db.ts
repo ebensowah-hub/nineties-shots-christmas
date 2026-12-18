@@ -1897,7 +1897,7 @@ export class Database {
       error.code = 'INVALID_FINANCIAL_VALUE';
       throw error;
     }
-    const id = 'fe_' + crypto.createHash('sha256').update(bookingId + ':' + input.idempotencyKey).digest('hex').slice(0, 40);
+    const id = 'fe_' + crypto.createHash('sha256').update(bookingId + ':payment:' + input.idempotencyKey).digest('hex').slice(0, 40);
     const now = new Date().toISOString();
     const db = this.getDB();
     if (isStrictStorageMode()) {
@@ -1970,7 +1970,7 @@ export class Database {
       error.code = 'INVALID_FINANCIAL_VALUE';
       throw error;
     }
-    const id = 'fe_' + crypto.createHash('sha256').update(bookingId + ':' + input.idempotencyKey).digest('hex').slice(0, 40);
+    const id = 'fe_' + crypto.createHash('sha256').update(bookingId + ':refund:' + input.idempotencyKey).digest('hex').slice(0, 40);
     const now = new Date().toISOString();
     const db = this.getDB();
     if (isStrictStorageMode()) {
