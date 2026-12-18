@@ -1892,7 +1892,7 @@ export class Database {
     adminUsername: string
   ): Promise<FinancialEvent> {
     const amount = roundNonNegativeMoney(input.amount, 'Payment amount');
-    if (amount <= 0 || !isValidDateOnly(input.eventDate) || !String(input.paymentMethod || '').trim() || !String(input.idempotencyKey || '').trim()) {
+    if (amount <= 0 || !isValidDateOnly(input.eventDate) || !['Mobile Money', 'Bank Transfer', 'Cash', 'Credit/Debit Card', 'Other'].includes(input.paymentMethod) || String(input.idempotencyKey || '').trim().length < 8 || String(input.idempotencyKey || '').length > 128 || String(input.reference || '').length > 120 || String(input.notes || '').length > 500 || !['deposit', 'additional_payment', 'final_payment'].includes(input.component)) {
       const error: any = new Error('A positive payment amount, valid payment date, payment method and idempotency key are required.');
       error.code = 'INVALID_FINANCIAL_VALUE';
       throw error;
@@ -1965,7 +1965,7 @@ export class Database {
     adminUsername: string
   ): Promise<FinancialEvent> {
     const amount = roundNonNegativeMoney(input.amount, 'Refund amount');
-    if (amount <= 0 || !isValidDateOnly(input.eventDate) || !String(input.paymentMethod || '').trim() || !String(input.idempotencyKey || '').trim()) {
+    if (amount <= 0 || !isValidDateOnly(input.eventDate) || !['Mobile Money', 'Bank Transfer', 'Cash', 'Credit/Debit Card', 'Other'].includes(input.paymentMethod) || String(input.idempotencyKey || '').trim().length < 8 || String(input.idempotencyKey || '').length > 128 || String(input.reference || '').length > 120 || String(input.notes || '').length > 500) {
       const error: any = new Error('A positive refund amount, valid refund date, refund method and idempotency key are required.');
       error.code = 'INVALID_FINANCIAL_VALUE';
       throw error;
@@ -1990,6 +1990,7 @@ export class Database {
         const totalPaid = Math.max(0, Math.round((gross - alreadyRefunded - amount + Number.EPSILON) * 100) / 100);
         const clientRef = booking.clientId ? firestore.collection('clients').doc(booking.clientId) : null;
         const clientSnap = clientRef ? await transaction.get(clientRef) : null;
+        if (clientRef && !clientSnap?.exists) { const error: any = new Error('Associated client record is missing; refund was not recorded.'); error.code = 'RECORD_NOT_FOUND'; throw error; }
         const event: FinancialEvent = { id, bookingId, bookingReference: booking.bookingReference, clientId: booking.clientId, eventType: 'refund', amount, currency: 'GHS', eventDate: input.eventDate, recordedAt: now, paymentMethod: input.paymentMethod as any, reference: input.reference?.trim() || undefined, notes: input.notes?.trim() || undefined, actor: adminUsername, idempotencyKey: input.idempotencyKey };
         const audit = this.buildAuditLog('Refund Recorded', adminUsername, 'finance', id, 'Recorded GH₵' + amount.toFixed(2) + ' refund for ' + booking.bookingReference);
         for (const legacyEvent of legacyOpeningEvents) transaction.set(firestore.collection('financialEvents').doc(legacyEvent.id), sanitizeForFirestore(legacyEvent));
@@ -3582,7 +3583,7 @@ export class Database {
         id: event.id,
         date: event.eventDate || '',
         type,
-        typeLabel: isOpening ? 'Legacy opening balance · date unknown' : isRefund ? 'Refund' : event.component === 'deposit' ? 'Deposit Payment' : event.component === 'final_payment' ? 'Final Payment' : 'Additional Payment',
+        typeLabel: isRefund && isOpening ? 'Legacy refund · date unknown' : isOpening ? 'Legacy opening balance · date unknown' : isRefund ? 'Refund' : event.component === 'deposit' ? 'Deposit Payment' : event.component === 'final_payment' ? 'Final Payment' : 'Additional Payment',
         title: (isRefund ? 'Refund — ' : isOpening ? 'Legacy opening balance — ' : 'Payment — ') + (booking?.serviceTitle || 'Booking'),
         clientOrPayee: booking?.clientName || event.bookingReference || 'Legacy client',
         serviceOrCategory: booking?.serviceTitle || 'Booking',
