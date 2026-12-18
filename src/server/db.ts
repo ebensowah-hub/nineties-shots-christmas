@@ -2533,20 +2533,21 @@ export class Database {
     if (!clientSnap.exists) return null;
 
     const client = clientSnap.data() as Client;
+    // Query by the indexed clientId field rather than loading every CRM
+    // record and filtering in application memory. This keeps client detail
+    // reads proportional to this client's own history.
     const [inqSnaps, bkSnaps] = await Promise.all([
-      db.collection('inquiries').get(),
-      db.collection('bookings').get()
+      db.collection('inquiries').where('clientId', '==', id).get(),
+      db.collection('bookings').where('clientId', '==', id).get()
     ]);
 
     const inquiries = inqSnaps.docs
-      .map(d => d.data() as Inquiry)
-      .filter(i => i.clientId === id)
-      .sort((a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime());
+      .map((d: any) => d.data() as Inquiry)
+      .sort((a: Inquiry, b: Inquiry) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime());
 
     const bookings = bkSnaps.docs
-      .map(d => d.data() as Booking)
-      .filter(b => b.clientId === id)
-      .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+      .map((d: any) => d.data() as Booking)
+      .sort((a: Booking, b: Booking) => new Date(b.date).getTime() - new Date(a.date).getTime());
 
     return { client, inquiries, bookings };
   }
