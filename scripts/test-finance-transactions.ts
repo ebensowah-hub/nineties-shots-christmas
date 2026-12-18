@@ -421,6 +421,21 @@ async function main() {
       'date filters must use the actual refund date rather than the booking date');
 
 
+    const financeAnalytics = await database.getFinanceAnalytics('all');
+    assert.equal(financeAnalytics.refundedTotal, 10, 'analytics must expose refunds separately');
+    const grossComponents = financeAnalytics.incomeComponents.reduce((sum, component) => sum + component.value, 0);
+    assert.equal(grossComponents, 250, 'payment components must remain gross of refunds');
+    const paidCollections = financeAnalytics.paidVsOutstanding.find(item => item.name === 'Paid Collections');
+    assert.equal(paidCollections?.value, 240, 'paid collections must remain net of refunds');
+    assert.equal(grossComponents - financeAnalytics.refundedTotal, paidCollections?.value, 'gross payments less refunds must reconcile to net collections');
+
+    await assert.rejects(
+      () => database.recordBookingRefund(booking.id, { amount: 1000, eventDate: '2026-12-22', paymentMethod: 'Cash', idempotencyKey: 'finance-refund-too-large' }, 'ci-test'),
+      (error: any) => error?.code === 'INVALID_FINANCIAL_VALUE'
+    );
+    const unchanged = await database.getBookingById(booking.id);
+    assert.equal(unchanged?.totalPaid, 55, 'invalid refund must not alter the previously recorded net payment');
+
     const reversalBooking = await database.createBooking({
       clientName: 'Payment Reversal Client',
       clientEmail: 'payment-reversal@example.invalid',
@@ -458,20 +473,7 @@ async function main() {
     assert.ok((await database.getFinancialTransactions()).some(item => item.id === paymentReversal.id && item.type === 'adjustment' && item.amount === -20),
       'payment reversals must appear as distinct negative adjustment entries');
 
-    const financeAnalytics = await database.getFinanceAnalytics('all');
-    assert.equal(financeAnalytics.refundedTotal, 10, 'analytics must expose refunds separately');
-    const grossComponents = financeAnalytics.incomeComponents.reduce((sum, component) => sum + component.value, 0);
-    assert.equal(grossComponents, 250, 'payment components must remain gross of refunds');
-    const paidCollections = financeAnalytics.paidVsOutstanding.find(item => item.name === 'Paid Collections');
-    assert.equal(paidCollections?.value, 240, 'paid collections must remain net of refunds');
-    assert.equal(grossComponents - financeAnalytics.refundedTotal, paidCollections?.value, 'gross payments less refunds must reconcile to net collections');
 
-    await assert.rejects(
-      () => database.recordBookingRefund(booking.id, { amount: 1000, eventDate: '2026-12-22', paymentMethod: 'Cash', idempotencyKey: 'finance-refund-too-large' }, 'ci-test'),
-      (error: any) => error?.code === 'INVALID_FINANCIAL_VALUE'
-    );
-    const unchanged = await database.getBookingById(booking.id);
-    assert.equal(unchanged?.totalPaid, 55, 'invalid refund must not alter the previously recorded net payment');
 
     // Legacy booking aggregates must be imported as undated opening balances
     // when a new event is first recorded; do not invent a historical payment date.
