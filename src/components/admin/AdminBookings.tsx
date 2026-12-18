@@ -745,6 +745,10 @@ export const AdminBookings: React.FC<AdminBookingsProps> = ({
                       setBookingPaymentEvents(related);
                       const firstPayment = related.find((item: any) => item.eventType === 'payment');
                       setEventRelatedId(firstPayment?.id || '');
+                      if (firstPayment) {
+                        const reversed = related.filter((item: any) => item.eventType === 'payment_reversal' && item.relatedEventId === firstPayment.id).reduce((sum: number, item: any) => sum + Number(item.amount || 0), 0);
+                        setEventAmount(String(Math.max(0, Number(firstPayment.amount || 0) - reversed)));
+                      }
                     } catch (err: any) { window.alert(err.message || 'Unable to load payment history.'); }
                   }} className={`px-3 py-2 border text-[10px] uppercase ${eventKind === 'reversal' ? 'bg-amber-800 border-amber-700 text-white' : 'border-neutral-700 text-neutral-400'} disabled:opacity-40`}>Reverse Entry</button>
                 </div>
