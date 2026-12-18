@@ -1074,7 +1074,8 @@ export class Database {
       userId: admin.id,
       username: admin.username,
       createdAt: new Date().toISOString(),
-      expiresAt
+      expiresAt,
+      sessionVersion: Number(admin.sessionVersion || 0)
     };
 
     await db.collection('sessions').doc(session.id).set(sanitizeForFirestore(session));
