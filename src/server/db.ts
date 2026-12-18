@@ -3871,24 +3871,48 @@ export class Database {
     // as the historical payment date.
     for (const booking of bookings) {
       if (eventsByBooking.has(booking.id)) continue;
-      const gross = Number(booking.depositAmount || 0) + Number(booking.additionalPayment || 0) + Number(booking.finalPayment || 0);
-      const net = Number(booking.totalPaid ?? Math.max(0, gross - Number(booking.refundAmount || 0)));
-      if (net <= 0) continue;
-      transactions.push({
-        id: 'legacy-opening-' + booking.id,
-        date: '',
-        type: 'booking_full',
-        typeLabel: 'Legacy opening balance · date unknown',
-        title: 'Imported legacy balance — ' + (booking.serviceTitle || 'Booking'),
-        clientOrPayee: booking.clientName || 'Legacy client',
-        serviceOrCategory: booking.serviceTitle || 'Booking',
-        amount: net,
-        status: booking.paymentStatus || 'Paid',
-        paymentMethod: 'Unspecified (legacy)',
-        notes: 'Historical payment date and payment method were not recorded. This is the net opening balance from legacy booking fields, not a dated payment event. Gross recorded components: GH₵' + gross.toFixed(2) + '; recorded refunds: GH₵' + Number(booking.refundAmount || 0).toFixed(2) + '.',
-        bookingId: booking.id,
-        bookingRef: booking.bookingReference
-      });
+      const legacyComponents: Array<{ field: 'depositAmount' | 'additionalPayment' | 'finalPayment'; type: FinancialTransaction['type']; label: string }> = [
+        { field: 'depositAmount', type: 'deposit', label: 'Legacy deposit balance · date unknown' },
+        { field: 'additionalPayment', type: 'additional_payment', label: 'Legacy additional payment · date unknown' },
+        { field: 'finalPayment', type: 'final_payment', label: 'Legacy final payment · date unknown' }
+      ];
+      for (const component of legacyComponents) {
+        const amount = Number(booking[component.field] || 0);
+        if (amount <= 0) continue;
+        transactions.push({
+          id: 'legacy-opening-' + component.field + '-' + booking.id,
+          date: '',
+          type: component.type,
+          typeLabel: component.label,
+          title: 'Imported legacy balance — ' + (booking.serviceTitle || 'Booking'),
+          clientOrPayee: booking.clientName || 'Legacy client',
+          serviceOrCategory: booking.serviceTitle || 'Booking',
+          amount,
+          status: booking.paymentStatus || 'Paid',
+          paymentMethod: 'Unspecified (legacy)',
+          notes: 'Historical payment date and method were not recorded. This is an undated opening balance, not a dated payment event.',
+          bookingId: booking.id,
+          bookingRef: booking.bookingReference
+        });
+      }
+      const legacyRefund = Number(booking.refundAmount || 0);
+      if (legacyRefund > 0) {
+        transactions.push({
+          id: 'legacy-opening-refund-' + booking.id,
+          date: '',
+          type: 'refund',
+          typeLabel: 'Legacy refund · date unknown',
+          title: 'Imported legacy refund — ' + (booking.serviceTitle || 'Booking'),
+          clientOrPayee: booking.clientName || 'Legacy client',
+          serviceOrCategory: booking.serviceTitle || 'Booking',
+          amount: -legacyRefund,
+          status: 'Refunded',
+          paymentMethod: 'Unspecified (legacy)',
+          notes: 'Historical refund date and method were not recorded. This is an undated legacy refund total.',
+          bookingId: booking.id,
+          bookingRef: booking.bookingReference
+        });
+      }
     }
 
     for (const expense of expenses) {
