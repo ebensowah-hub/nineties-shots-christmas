@@ -831,6 +831,24 @@ async function main() {
       }, 'ci-test');
       assert.equal(previewBooking.clientId, previewInquiry.clientId,
         'non-strict inquiry conversion must preserve the inquiry client relationship');
+      const localPreviewBooking = await database.createBooking({
+        clientName: 'Local Ledger Preview Client',
+        clientEmail: 'local-ledger-preview@example.invalid',
+        clientPhone: '+233200000078',
+        serviceTitle: 'Local preview payment test',
+        date: '2026-12-28',
+        quoteAmount: 100,
+        bookingStatus: 'Confirmed'
+      }, 'ci-test');
+      const localPreviewPayment = await database.recordBookingPayment(localPreviewBooking.id, {
+        amount: 10, component: 'deposit', eventDate: '2026-12-28',
+        paymentMethod: 'Mobile Money', idempotencyKey: 'local-preview-payment-001'
+      }, 'ci-test');
+      assert.equal(localPreviewPayment.bookingId, localPreviewBooking.id,
+        'non-strict local storage must persist financial events without Firestore query methods');
+      assert.equal((await database.getBookingById(localPreviewBooking.id))?.totalPaid, 10,
+        'non-strict local preview payment must update the booking aggregate');
+
       await assert.rejects(
         () => database.updateBooking(previewBooking.id, { originalAmount: -1 }, 'ci-test'),
         (error: any) => error?.code === 'INVALID_FINANCIAL_VALUE'
