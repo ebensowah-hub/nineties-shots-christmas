@@ -625,6 +625,12 @@
         },
         "legacyDateUnknown": {
           "type": "boolean"
+        },
+        "clientName": {
+          "type": "string"
+        },
+        "serviceTitle": {
+          "type": "string"
         }
       },
       "required": [
