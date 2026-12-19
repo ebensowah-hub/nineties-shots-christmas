@@ -36,12 +36,25 @@
           root.appendChild(wrap);
         };
         window.addEventListener('error', function (event) {
-          showFailure(event && event.message ? 'A script failed to load or execute. Refresh the page; if it continues, share this message with support.' : 'A browser-side script error occurred.');
-        });
+          var target = event && event.target;
+          if (target && target.tagName === 'SCRIPT') {
+            showFailure('The website JavaScript file could not be loaded. Check your connection and refresh the page.');
+            return;
+          }
+          if (event && event.message) {
+            showFailure('A browser-side script error stopped the website from starting. Refresh the page; if it continues, share this message with support.');
+          }
+        }, true);
         window.addEventListener('unhandledrejection', function () {
           showFailure('The application encountered an unexpected startup error. Refresh the page; if it continues, share this message with support.');
         });
         window.__ninetiesShowBootFailure = showFailure;
+        window.setTimeout(function () {
+          var root = document.getElementById('root');
+          if (root && root.getAttribute('data-app-mounted') !== 'true') {
+            showFailure('The application did not finish starting. This may be a JavaScript loading or initialization problem.');
+          }
+        }, 12000);
       })();
     </script>
     <script type="module" src="/src/main.tsx"></script>
