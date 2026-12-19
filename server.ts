@@ -1381,6 +1381,57 @@ async function startServer() {
     }
   });
 
+  // ==================== FRONTEND DELIVERY DIAGNOSTICS ====================
+  // Temporary staging-safe diagnostics: confirm the exact built entry point and
+  // assets present in the container, and record browser requests for static files.
+  app.get('/api/diagnostics/frontend', (_req, res) => {
+    try {
+      const distPath = path.join(process.cwd(), 'dist');
+      const indexPath = path.join(distPath, 'index.html');
+      if (!fs.existsSync(indexPath)) {
+        res.status(503).json({ status: 'missing', indexHtml: false, assets: [] });
+        return;
+      }
+
+      const html = fs.readFileSync(indexPath, 'utf8');
+      const assetPaths = Array.from(new Set(
+        html.match(/(?:src|href)=["'](\/assets\/[^"']+)["']/g) || []
+      )).map((attribute) => attribute.replace(/^(?:src|href)=["']|["']$/g, ''));
+
+      const assets = assetPaths.map((assetPath) => {
+        const diskPath = path.resolve(distPath, assetPath.slice(1));
+        const insideDist = diskPath.startsWith(distPath + path.sep);
+        const exists = insideDist && fs.existsSync(diskPath) && fs.statSync(diskPath).isFile();
+        return {
+          path: assetPath,
+          exists,
+          bytes: exists ? fs.statSync(diskPath).size : 0
+        };
+      });
+
+      res.json({
+        status: assets.every((asset) => asset.exists) ? 'ok' : 'degraded',
+        indexHtml: true,
+        htmlBytes: Buffer.byteLength(html),
+        rootMountPresent: html.includes('id="root"'),
+        assets
+      });
+    } catch (error) {
+      console.error('[FRONTEND DIAGNOSTICS] Failed:', error);
+      res.status(500).json({ status: 'error' });
+    }
+  });
+
+  // Log browser delivery outcomes for the entry point and Vite-generated assets.
+  app.use((req, res, next) => {
+    if (req.method === 'GET' && (req.path === '/' || req.path === '/index.html' || req.path.startsWith('/assets/'))) {
+      res.on('finish', () => {
+        console.log(`[FRONTEND DELIVERY] ${req.method} ${req.path} -> ${res.statusCode} content-type=${res.getHeader('content-type') || 'unset'}`);
+      });
+    }
+    next();
+  });
+
   // ==================== API 404 GUARD ====================
   // Ensure unhandled /api/* routes return structured JSON rather than falling through to frontend HTML
   app.all('/api/*', (req, res) => {
