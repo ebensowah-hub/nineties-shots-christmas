@@ -20,6 +20,11 @@ class StartupErrorBoundary extends Component<BoundaryProps, BoundaryState> {
     return {hasError: true};
   }
 
+  componentDidMount() {
+    const root = document.getElementById('root');
+    root?.setAttribute('data-app-mounted', 'true');
+  }
+
   componentDidCatch(_error: Error, _info: ErrorInfo) {
     // Keep the public message useful without exposing internal stack traces.
   }
@@ -52,7 +57,6 @@ if (!rootElement) {
         </StartupErrorBoundary>
       </StrictMode>,
     );
-    rootElement.setAttribute('data-app-mounted', 'true');
   } catch {
     window.__ninetiesShowBootFailure?.('The application could not initialize. Refresh the page; if it continues, share this message with support.');
   }
