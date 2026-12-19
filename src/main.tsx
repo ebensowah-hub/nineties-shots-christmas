@@ -3,6 +3,12 @@ import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
 
+declare global {
+  interface Window {
+    __ninetiesShowBootFailure?: (message: string) => void;
+  }
+}
+
 type BoundaryState = {hasError: boolean};
 
 class StartupErrorBoundary extends Component<{children: ReactNode}, BoundaryState> {
