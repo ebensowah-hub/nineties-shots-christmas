@@ -9,9 +9,11 @@ declare global {
   }
 }
 
+type BoundaryProps = {children: ReactNode};
 type BoundaryState = {hasError: boolean};
 
-class StartupErrorBoundary extends Component<{children: ReactNode}, BoundaryState> {
+class StartupErrorBoundary extends Component<BoundaryProps, BoundaryState> {
+  declare props: Readonly<BoundaryProps>;
   state: BoundaryState = {hasError: false};
 
   static getDerivedStateFromError(): BoundaryState {
