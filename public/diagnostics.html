@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NINETIES SHOTS — Frontend Diagnostics</title>
+<style>
+:root{color-scheme:dark}body{margin:0;padding:24px;background:#080808;color:#f4f4f5;font:15px/1.6 system-ui,sans-serif}main{max-width:760px;margin:auto}h1{font-size:22px}p{color:#aaa}button,a{color:#fff}button{background:#222;border:1px solid #555;padding:12px 16px;border-radius:8px;font:inherit}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#151515;border:1px solid #333;border-radius:8px;padding:16px}li{margin:8px 0}.ok{color:#8ee0a1}.bad{color:#ff9b9b}
+</style>
+</head>
+<body>
+<main>
+<p>NINETIES SHOTS</p>
+<h1>Frontend delivery diagnostics</h1>
+<p>This page checks whether the deployed HTML references JavaScript/CSS files that the same browser can retrieve. It does not change website data or settings.</p>
+<button id="run">Run checks again</button>
+<pre id="status">Running checks…</pre>
+<p><a href="/">Return to the website</a></p>
+</main>
+<script>
+(async function(){
+ const out=document.getElementById('status');
+ const button=document.getElementById('run');
+ async function run(){
+  button.disabled=true;out.textContent='Checking homepage and assets…';
+  const lines=[];
+  const report=(s)=>lines.push(s);
+  try{
+   const page=await fetch('/?diagnostic='+Date.now(),{cache:'no-store'});
+   report('Homepage: HTTP '+page.status+' | '+(page.headers.get('content-type')||'no content-type'));
+   const html=await page.text();
+   const doc=new DOMParser().parseFromString(html,'text/html');
+   const scripts=[...doc.querySelectorAll('script[src]')].map(x=>x.getAttribute('src')).filter(Boolean);
+   const styles=[...doc.querySelectorAll('link[rel="stylesheet"][href]')].map(x=>x.getAttribute('href')).filter(Boolean);
+   report('Module/script references found: '+scripts.length);
+   report('Stylesheet references found: '+styles.length);
+   const assets=[...new Set([...scripts,...styles])];
+   if(!assets.length) report('ERROR: No built JS or CSS asset references found in homepage HTML.');
+   for(const path of assets){
+    try{
+     const url=new URL(path,location.href);
+     const res=await fetch(url.href,{cache:'no-store'});
+     const body=await res.arrayBuffer();
+     const type=res.headers.get('content-type')||'(missing)';
+     const kind=/\.css(?:$|\?)/i.test(url.pathname)?'CSS':'JavaScript';
+     const good=res.ok && (kind==='CSS'?/text\/css/i.test(type):/(javascript|ecmascript)/i.test(type));
+     report((good?'PASS':'FAIL')+' '+kind+': '+url.pathname+' | HTTP '+res.status+' | '+type+' | '+body.byteLength+' bytes');
+     if(!res.ok) report('  Response URL: '+res.url);
+    }catch(e){report('FAIL asset '+path+' | '+String(e));}
+   }
+   report('Browser: '+navigator.userAgent);
+   report('Finished: '+new Date().toISOString());
+  }catch(e){report('DIAGNOSTIC ERROR: '+String(e));}
+  out.textContent=lines.join('\n');button.disabled=false;
+ }
+ button.addEventListener('click',run);await run();
+})();
+</script>
+</body>
+</html>
