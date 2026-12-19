@@ -25,6 +25,28 @@ export function createCorsMiddleware(
       return;
     }
 
+    // Same-origin browser requests do not need CORS permission. This API is
+    // served by the same Render host as the frontend, so do not require that
+    // host to be duplicated in CORS_ORIGINS.
+    try {
+      const requestOrigin = new URL(origin);
+      const requestHost = req.get('host');
+      if (
+        requestHost &&
+        requestOrigin.host.toLowerCase() === requestHost.toLowerCase() &&
+        requestOrigin.protocol === `${req.protocol}:`
+      ) {
+        if (req.method === 'OPTIONS') {
+          res.status(204).end();
+          return;
+        }
+        next();
+        return;
+      }
+    } catch {
+      // Invalid Origin values are rejected by the explicit allowlist below.
+    }
+
     res.setHeader('Vary', 'Origin');
     if (!allowedOrigins.has(origin)) {
       res.status(403).json({ error: 'ORIGIN_NOT_ALLOWED' });
