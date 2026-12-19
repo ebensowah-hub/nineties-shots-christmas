@@ -19,7 +19,7 @@ import {
   RefreshCw
 } from 'lucide-react';
 import { SUPPORTED_CURRENCIES, formatGHS, getCurrencyConfig, calculateGHSConversion } from '../../lib/currency';
-import { getExchangeRates } from '../../lib/api';
+import { getExchangeRates, recordBookingPayment, recordBookingRefund, recordBookingPaymentReversal, getFinancialEvents } from '../../lib/api';
 
 interface AdminBookingsProps {
   bookings: Booking[];
@@ -74,7 +74,16 @@ export const AdminBookings: React.FC<AdminBookingsProps> = ({
   const [newRateType, setNewRateType] = useState<'live' | 'manual'>('live');
 
   // Deposit in GHS
-  const [newDeposit, setNewDeposit] = useState<number>(0);
+  const [eventKind, setEventKind] = useState<'payment' | 'refund' | 'reversal'>('payment');
+  const [bookingPaymentEvents, setBookingPaymentEvents] = useState<any[]>([]);
+  const [eventRelatedId, setEventRelatedId] = useState('');
+  const [eventAmount, setEventAmount] = useState('');
+  const [eventComponent, setEventComponent] = useState<'deposit' | 'additional_payment' | 'final_payment'>('deposit');
+  const [eventDate, setEventDate] = useState(new Date().toISOString().split('T')[0]);
+  const [eventMethod, setEventMethod] = useState('Mobile Money');
+  const [eventReference, setEventReference] = useState('');
+  const [eventNotes, setEventNotes] = useState('');
+  const [eventIdempotencyKey, setEventIdempotencyKey] = useState(() => crypto.randomUUID());
   const [newNotes, setNewNotes] = useState('');
   const [actionLoading, setActionLoading] = useState(false);
 
@@ -160,10 +169,10 @@ export const AdminBookings: React.FC<AdminBookingsProps> = ({
     setEditExchangeRate(booking.exchangeRate);
     setEditRateType(booking.rateType);
 
-    setEditDeposit(booking.depositAmount || 0);
-    setEditAdditional(booking.additionalPayment || 0);
-    setEditFinal(booking.finalPayment || 0);
-    setEditRefund(booking.refundAmount || 0);
+    setEventAmount('');
+    setEventDate(new Date().toISOString().split('T')[0]);
+    setEventReference('');
+    setEventNotes('');
     setEditNotes(booking.notes || '');
   };
 
@@ -177,12 +186,35 @@ export const AdminBookings: React.FC<AdminBookingsProps> = ({
         originalAmount: editOriginalAmount,
         exchangeRate: editExchangeRate,
         rateType: editRateType,
-        depositAmount: editDeposit,
-        additionalPayment: editAdditional,
-        finalPayment: editFinal,
-        refundAmount: editRefund,
         notes: editNotes
       });
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleRecordFinancialEvent = async () => {
+    if (!selectedBooking) return;
+    try {
+      setActionLoading(true);
+      const payload = { amount: Number(eventAmount), eventDate, paymentMethod: eventMethod, reference: eventReference || undefined, notes: eventNotes || undefined };
+      if (eventKind === 'payment') {
+        await recordBookingPayment(selectedBooking.id, { ...payload, component: eventComponent, idempotencyKey: eventIdempotencyKey });
+      } else if (eventKind === 'refund') {
+        await recordBookingRefund(selectedBooking.id, { ...payload, idempotencyKey: eventIdempotencyKey });
+      } else {
+        await recordBookingPaymentReversal(selectedBooking.id, {
+          relatedEventId: eventRelatedId, amount: Number(eventAmount), eventDate,
+          reason: eventNotes, idempotencyKey: eventIdempotencyKey
+        });
+      }
+      await onUpdateBooking(selectedBooking.id, { bookingStatus: selectedBooking.bookingStatus });
+      setEventIdempotencyKey(crypto.randomUUID());
+      setEventAmount('');
+      setEventReference('');
+      setEventNotes('');
+    } catch (err: any) {
+      window.alert(err.message || 'Unable to record financial event.');
     } finally {
       setActionLoading(false);
     }
@@ -220,7 +252,6 @@ export const AdminBookings: React.FC<AdminBookingsProps> = ({
         exchangeRate: newCurrency !== 'GHS' ? newUsedRate : undefined,
         rateType: newCurrency !== 'GHS' ? newRateType : undefined,
         convertedAt: newCurrency !== 'GHS' ? new Date().toISOString() : undefined,
-        depositAmount: Number(newDeposit),
         bookingStatus: 'Confirmed',
         notes: newNotes
       });
@@ -233,7 +264,6 @@ export const AdminBookings: React.FC<AdminBookingsProps> = ({
       setNewClientEmail('');
       setNewClientPhone('');
       setNewQuoteInput('0');
-      setNewDeposit(0);
       setNewNotes('');
       setNewCurrency('GHS');
       setNewManualRate('');
@@ -586,18 +616,8 @@ export const AdminBookings: React.FC<AdminBookingsProps> = ({
                   </div>
                 )}
 
-                {/* Deposit in GHS */}
-                <div className="pt-2 border-t border-neutral-800 space-y-1">
-                  <label className="text-[10px] text-neutral-400 uppercase">Deposit Received (GH₵)</label>
-                  <input
-                    type="number"
-                    step="any"
-                    min="0"
-                    value={newDeposit}
-                    onChange={e => setNewDeposit(Number(e.target.value))}
-                    className="w-full bg-neutral-900 border border-neutral-800 p-2 text-white font-mono"
-                    placeholder="0"
-                  />
+                <div className="pt-3 border-t border-neutral-800 text-[10px] text-amber-300">
+                  Payments are recorded separately after the booking is saved, with their actual date, method and reference. This preserves an auditable payment history.
                 </div>
               </div>
 
@@ -696,134 +716,67 @@ export const AdminBookings: React.FC<AdminBookingsProps> = ({
                 </div>
               </div>
 
-              {/* Financial Breakdown Editor */}
+              {/* Immutable financial summary and event recorder */}
               <div className="p-4 bg-neutral-900/60 border border-neutral-800 space-y-4">
                 <div className="flex items-center justify-between border-b border-neutral-800 pb-2">
-                  <span className="font-bold text-white uppercase tracking-widest text-[11px] flex items-center gap-1.5">
-                    <DollarSign className="w-3.5 h-3.5 text-emerald-400" />
-                    <span>FINANCIAL & PAYMENT BREAKDOWN (GH₵ CANONICAL)</span>
-                  </span>
-                  <span className="text-[10px] font-mono text-neutral-400">
-                    Total Paid:{' '}
-                    <span className="text-emerald-400 font-bold">
-                      {formatGHS(Math.max(0, (editDeposit + editAdditional + editFinal) - editRefund))}
-                    </span>
-                  </span>
+                  <span className="font-bold text-white uppercase tracking-widest text-[11px]">FINANCIAL SUMMARY · GH₵</span>
+                  <span className="text-emerald-400 font-bold">Net received: {formatGHS(selectedBooking.totalPaid || 0)}</span>
                 </div>
-
-                {/* Original Quote Currency Info if foreign */}
-                {selectedBooking.originalCurrency && selectedBooking.originalCurrency !== 'GHS' && (
-                  <div className="p-3 bg-neutral-950 border border-neutral-800 flex items-center justify-between text-xs">
-                    <div>
-                      <span className="text-[10px] text-neutral-500 uppercase block">Foreign Currency Quote</span>
-                      <span className="text-white font-bold">
-                        {selectedBooking.originalCurrency} {selectedBooking.originalAmount?.toLocaleString('en-US', { minimumFractionDigits: 2 })}
-                      </span>
-                    </div>
-                    <div className="text-right text-[10px] text-neutral-400">
-                      <span>Rate Used: 1 {selectedBooking.originalCurrency} = GH₵{selectedBooking.exchangeRate?.toFixed(2)}</span>
-                      <span className="block text-[9px] text-neutral-500">
-                        ({selectedBooking.rateType || 'live'})
-                        {selectedBooking.rateType === 'manual-flagged' && (
-                          <span className="text-amber-400 font-bold ml-1">⚠️ Flagged Deviation</span>
-                        )}
-                      </span>
-                    </div>
-                  </div>
-                )}
-
-                {/* Overpayment Warning */}
-                {((editDeposit + editAdditional + editFinal - editRefund) > editQuoteGHS && editQuoteGHS > 0) && (
-                  <div className="p-3 bg-amber-950/40 border border-amber-800/80 text-amber-300 text-xs font-mono flex items-center gap-2">
-                    <AlertTriangle className="w-4 h-4 shrink-0 text-amber-400" />
-                    <span>
-                      Notice: Total payments received ({formatGHS((editDeposit + editAdditional + editFinal) - editRefund)}) exceed the quote ({formatGHS(editQuoteGHS)}) by {formatGHS(((editDeposit + editAdditional + editFinal) - editRefund) - editQuoteGHS)}.
-                    </span>
-                  </div>
-                )}
-
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div className="space-y-1">
-                    <label className="text-[10px] text-neutral-400 uppercase">Quote Amount (GH₵)</label>
-                    <input
-                      type="number"
-                      step="any"
-                      value={editQuoteGHS}
-                      onChange={e => setEditQuoteGHS(Number(e.target.value))}
-                      className="w-full bg-neutral-950 border border-neutral-800 p-2 text-white font-mono"
-                    />
-                  </div>
-
-                  <div className="space-y-1">
-                    <label className="text-[10px] text-neutral-400 uppercase">Deposit Paid (GH₵)</label>
-                    <input
-                      type="number"
-                      step="any"
-                      value={editDeposit}
-                      onChange={e => setEditDeposit(Number(e.target.value))}
-                      className="w-full bg-neutral-950 border border-neutral-800 p-2 text-white font-mono"
-                    />
-                  </div>
-
-                  <div className="space-y-1">
-                    <label className="text-[10px] text-neutral-400 uppercase">Additional (GH₵)</label>
-                    <input
-                      type="number"
-                      step="any"
-                      value={editAdditional}
-                      onChange={e => setEditAdditional(Number(e.target.value))}
-                      className="w-full bg-neutral-950 border border-neutral-800 p-2 text-white font-mono"
-                    />
-                  </div>
-
-                  <div className="space-y-1">
-                    <label className="text-[10px] text-neutral-400 uppercase">Final Payment (GH₵)</label>
-                    <input
-                      type="number"
-                      step="any"
-                      value={editFinal}
-                      onChange={e => setEditFinal(Number(e.target.value))}
-                      className="w-full bg-neutral-950 border border-neutral-800 p-2 text-white font-mono"
-                    />
-                  </div>
-
-                  <div className="space-y-1">
-                    <label className="text-[10px] text-neutral-400 uppercase">Refund Issued (GH₵)</label>
-                    <input
-                      type="number"
-                      step="any"
-                      value={editRefund}
-                      onChange={e => setEditRefund(Number(e.target.value))}
-                      className="w-full bg-neutral-950 border border-neutral-800 p-2 text-white font-mono"
-                    />
-                  </div>
-
-                  <div className="space-y-1">
-                    <label className="text-[10px] text-neutral-400 uppercase">Outstanding Balance</label>
-                    <div className="w-full bg-neutral-950 border border-neutral-800 p-2 text-amber-300 font-bold font-mono">
-                      {formatGHS(Math.max(0, editQuoteGHS - ((editDeposit + editAdditional + editFinal) - editRefund)))}
-                    </div>
-                  </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div><span className="text-[10px] text-neutral-500 uppercase block">Quote</span><strong className="text-white">{formatGHS(selectedBooking.quoteAmount)}</strong></div>
+                  <div><span className="text-[10px] text-neutral-500 uppercase block">Deposit</span><strong className="text-white">{formatGHS(selectedBooking.depositAmount)}</strong></div>
+                  <div><span className="text-[10px] text-neutral-500 uppercase block">Additional</span><strong className="text-white">{formatGHS(selectedBooking.additionalPayment)}</strong></div>
+                  <div><span className="text-[10px] text-neutral-500 uppercase block">Final</span><strong className="text-white">{formatGHS(selectedBooking.finalPayment)}</strong></div>
+                  <div><span className="text-[10px] text-neutral-500 uppercase block">Refunded</span><strong className="text-rose-300">{formatGHS(selectedBooking.refundAmount)}</strong></div>
+                  <div><span className="text-[10px] text-neutral-500 uppercase block">Outstanding</span><strong className="text-amber-300">{formatGHS(Math.max(0, (selectedBooking.quoteAmount || 0) - (selectedBooking.totalPaid || 0)))}</strong></div>
                 </div>
-
-                <div className="space-y-1">
-                  <label className="text-[10px] text-neutral-400 uppercase">Private Production Notes</label>
-                  <textarea
-                    rows={3}
-                    value={editNotes}
-                    onChange={e => setEditNotes(e.target.value)}
-                    className="w-full bg-neutral-950 border border-neutral-800 p-2.5 text-white placeholder-neutral-600"
-                    placeholder="Lighting setup, gear list, client delivery link..."
-                  />
+                <p className="text-[10px] text-neutral-400">Financial entries are immutable. Reversals are linked to the original payment and are blocked when refund allocation is ambiguous.</p>
+                <div className="flex flex-wrap gap-2">
+                  <button type="button" onClick={() => setEventKind('payment')} className={`px-3 py-2 border text-[10px] uppercase ${eventKind === 'payment' ? 'bg-emerald-700 border-emerald-600 text-white' : 'border-neutral-700 text-neutral-400'}`}>Record Payment</button>
+                  <button type="button" onClick={() => setEventKind('refund')} className={`px-3 py-2 border text-[10px] uppercase ${eventKind === 'refund' ? 'bg-rose-800 border-rose-700 text-white' : 'border-neutral-700 text-neutral-400'}`}>Record Refund</button>
+                  <button type="button" disabled={Number(selectedBooking.refundAmount || 0) > 0} onClick={async () => {
+                    setEventKind('reversal');
+                    setEventAmount('');
+                    setEventNotes('');
+                    setEventIdempotencyKey(crypto.randomUUID());
+                    try {
+                      const allEvents = await getFinancialEvents();
+                      const related = allEvents.filter((item: any) => item.bookingId === selectedBooking.id);
+                      setBookingPaymentEvents(related);
+                      const firstPayment = related.find((item: any) => item.eventType === 'payment');
+                      setEventRelatedId(firstPayment?.id || '');
+                      if (firstPayment) {
+                        const reversed = related.filter((item: any) => item.eventType === 'payment_reversal' && item.relatedEventId === firstPayment.id).reduce((sum: number, item: any) => sum + Number(item.amount || 0), 0);
+                        setEventAmount(String(Math.max(0, Number(firstPayment.amount || 0) - reversed)));
+                      }
+                    } catch (err: any) { window.alert(err.message || 'Unable to load payment history.'); }
+                  }} className={`px-3 py-2 border text-[10px] uppercase ${eventKind === 'reversal' ? 'bg-amber-800 border-amber-700 text-white' : 'border-neutral-700 text-neutral-400'} disabled:opacity-40`}>Reverse Entry</button>
                 </div>
-
-                <button
-                  disabled={actionLoading}
-                  onClick={handleSaveFinancials}
-                  className="w-full py-2.5 bg-white hover:bg-neutral-200 text-black font-bold uppercase tracking-wider text-xs transition-colors cursor-pointer"
-                >
-                  Save Booking & Financial Updates
-                </button>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1"><label className="text-[10px] text-neutral-400 uppercase">Amount (GH₵)</label><input type="number" min="0.01" step="0.01" value={eventAmount} onChange={e => { setEventAmount(e.target.value); setEventIdempotencyKey(crypto.randomUUID()); }} className="w-full bg-neutral-950 border border-neutral-800 p-2 text-white" /></div>
+                  <div className="space-y-1"><label className="text-[10px] text-neutral-400 uppercase">Actual {eventKind === 'payment' ? 'Payment' : eventKind === 'refund' ? 'Refund' : 'Reversal'} Date</label><input type="date" value={eventDate} onChange={e => { setEventDate(e.target.value); setEventIdempotencyKey(crypto.randomUUID()); }} className="w-full bg-neutral-950 border border-neutral-800 p-2 text-white" /></div>
+                  {eventKind === 'payment' && <div className="space-y-1"><label className="text-[10px] text-neutral-400 uppercase">Payment Component</label><select value={eventComponent} onChange={e => { setEventComponent(e.target.value as any); setEventIdempotencyKey(crypto.randomUUID()); }} className="w-full bg-neutral-950 border border-neutral-800 p-2 text-white"><option value="deposit">Deposit</option><option value="additional_payment">Additional</option><option value="final_payment">Final payment</option></select></div>}
+                  {eventKind === 'reversal' && <div className="space-y-1 sm:col-span-2"><label className="text-[10px] text-neutral-400 uppercase">Original Payment Entry</label><select value={eventRelatedId} onChange={e => {
+                    const id = e.target.value; setEventRelatedId(id); setEventIdempotencyKey(crypto.randomUUID());
+                    const original = bookingPaymentEvents.find((item: any) => item.id === id);
+                    const reversed = bookingPaymentEvents.filter((item: any) => item.eventType === 'payment_reversal' && item.relatedEventId === id).reduce((sum: number, item: any) => sum + Number(item.amount || 0), 0);
+                    if (original) setEventAmount(String(Math.max(0, Number(original.amount || 0) - reversed)));
+                  }} className="w-full bg-neutral-950 border border-neutral-800 p-2 text-white"><option value="">Choose a payment to reverse</option>{bookingPaymentEvents.filter((item: any) => item.eventType === 'payment').map((item: any) => {
+                    const reversed = bookingPaymentEvents.filter((entry: any) => entry.eventType === 'payment_reversal' && entry.relatedEventId === item.id).reduce((sum: number, entry: any) => sum + Number(entry.amount || 0), 0);
+                    const available = Math.max(0, Number(item.amount || 0) - reversed);
+                    return available > 0 ? <option key={item.id} value={item.id}>{item.eventDate} · GH₵{available.toFixed(2)} · {item.paymentMethod}</option> : null;
+                  })}</select></div>}
+                  {eventKind !== 'reversal' && <div className="space-y-1"><label className="text-[10px] text-neutral-400 uppercase">Method</label><select value={eventMethod} onChange={e => { setEventMethod(e.target.value); setEventIdempotencyKey(crypto.randomUUID()); }} className="w-full bg-neutral-950 border border-neutral-800 p-2 text-white">{['Mobile Money','Bank Transfer','Cash','Credit/Debit Card','Other'].map(m => <option key={m}>{m}</option>)}</select></div>}
+                  {eventKind !== 'reversal' && <div className="space-y-1"><label className="text-[10px] text-neutral-400 uppercase">Reference / Receipt</label><input value={eventReference} onChange={e => { setEventReference(e.target.value); setEventIdempotencyKey(crypto.randomUUID()); }} className="w-full bg-neutral-950 border border-neutral-800 p-2 text-white" /></div>}
+                  <div className="space-y-1"><label className="text-[10px] text-neutral-400 uppercase">{eventKind === 'reversal' ? 'Reason' : 'Notes'}</label><input value={eventNotes} onChange={e => { setEventNotes(e.target.value); setEventIdempotencyKey(crypto.randomUUID()); }} className="w-full bg-neutral-950 border border-neutral-800 p-2 text-white" /></div>
+                </div>
+                <button type="button" disabled={actionLoading || !eventAmount || Number(eventAmount) <= 0 || (eventKind === 'reversal' && (!eventRelatedId || !eventNotes.trim()))} onClick={handleRecordFinancialEvent} className="w-full py-2.5 bg-white text-black font-bold uppercase tracking-wider disabled:opacity-40">Save {eventKind === 'payment' ? 'Payment' : eventKind === 'refund' ? 'Refund' : 'Reversal'} Event</button>
+              </div>
+              <div className="p-4 bg-neutral-900/40 border border-neutral-800 space-y-3">
+                <div className="text-[10px] text-neutral-400 uppercase tracking-widest">Booking Details</div>
+                {selectedBooking.originalCurrency && selectedBooking.originalCurrency !== 'GHS' && <div className="text-xs text-neutral-300">Original quote: {selectedBooking.originalCurrency} {selectedBooking.originalAmount?.toFixed(2)} · Rate: {selectedBooking.exchangeRate?.toFixed(4)}</div>}
+                <div className="space-y-1"><label className="text-[10px] text-neutral-400 uppercase">Private Production Notes</label><textarea rows={3} value={editNotes} onChange={e => setEditNotes(e.target.value)} className="w-full bg-neutral-950 border border-neutral-800 p-2.5 text-white" /></div>
+                <button disabled={actionLoading} onClick={handleSaveFinancials} className="w-full py-2.5 bg-neutral-200 text-black font-bold uppercase tracking-wider text-xs">Save Booking Notes</button>
               </div>
             </div>
 

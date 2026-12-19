@@ -5,158 +5,404 @@
       "description": "Prospective client photo session inquiry",
       "type": "object",
       "properties": {
-        "id": { "type": "string" },
-        "reference": { "type": "string" },
-        "clientName": { "type": "string" },
-        "email": { "type": "string" },
-        "phone": { "type": "string" },
-        "shootType": { "type": "string" },
-        "preferredDate": { "type": "string" },
-        "location": { "type": "string" },
-        "budgetRange": { "type": "string" },
-        "message": { "type": "string" },
-        "submittedAt": { "type": "string" },
-        "status": { "type": "string" },
-        "notes": { "type": "string" },
-        "clientId": { "type": "string" },
-        "convertedBookingId": { "type": "string" }
+        "id": {
+          "type": "string"
+        },
+        "reference": {
+          "type": "string"
+        },
+        "clientName": {
+          "type": "string"
+        },
+        "email": {
+          "type": "string"
+        },
+        "phone": {
+          "type": "string"
+        },
+        "shootType": {
+          "type": "string"
+        },
+        "preferredDate": {
+          "type": "string"
+        },
+        "location": {
+          "type": "string"
+        },
+        "budgetRange": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "submittedAt": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "notes": {
+          "type": "string"
+        },
+        "clientId": {
+          "type": "string"
+        },
+        "convertedBookingId": {
+          "type": "string"
+        }
       },
-      "required": ["id", "reference", "clientName", "email", "phone", "shootType", "submittedAt", "status"]
+      "required": [
+        "id",
+        "reference",
+        "clientName",
+        "email",
+        "phone",
+        "shootType",
+        "submittedAt",
+        "status"
+      ]
     },
     "Booking": {
       "title": "Booking",
       "description": "Studio booking session and payment ledger",
       "type": "object",
       "properties": {
-        "id": { "type": "string" },
-        "bookingReference": { "type": "string" },
-        "clientId": { "type": "string" },
-        "clientName": { "type": "string" },
-        "clientEmail": { "type": "string" },
-        "clientPhone": { "type": "string" },
-        "serviceId": { "type": "string" },
-        "serviceTitle": { "type": "string" },
-        "date": { "type": "string" },
-        "time": { "type": "string" },
-        "location": { "type": "string" },
-        "quoteAmount": { "type": "number" },
-        "depositAmount": { "type": "number" },
-        "additionalPayment": { "type": "number" },
-        "finalPayment": { "type": "number" },
-        "refundAmount": { "type": "number" },
-        "totalPaid": { "type": "number" },
-        "paymentStatus": { "type": "string" },
-        "bookingStatus": { "type": "string" },
-        "flaggedOverpayment": { "type": "boolean" },
-        "notes": { "type": "string" },
-        "inquiryId": { "type": "string" },
-        "createdAt": { "type": "string" },
-        "updatedAt": { "type": "string" }
+        "id": {
+          "type": "string"
+        },
+        "bookingReference": {
+          "type": "string"
+        },
+        "clientId": {
+          "type": "string"
+        },
+        "clientName": {
+          "type": "string"
+        },
+        "clientEmail": {
+          "type": "string"
+        },
+        "clientPhone": {
+          "type": "string"
+        },
+        "serviceId": {
+          "type": "string"
+        },
+        "serviceTitle": {
+          "type": "string"
+        },
+        "date": {
+          "type": "string"
+        },
+        "time": {
+          "type": "string"
+        },
+        "location": {
+          "type": "string"
+        },
+        "quoteAmount": {
+          "type": "number"
+        },
+        "depositAmount": {
+          "type": "number"
+        },
+        "additionalPayment": {
+          "type": "number"
+        },
+        "finalPayment": {
+          "type": "number"
+        },
+        "refundAmount": {
+          "type": "number"
+        },
+        "totalPaid": {
+          "type": "number"
+        },
+        "paymentStatus": {
+          "type": "string"
+        },
+        "bookingStatus": {
+          "type": "string"
+        },
+        "flaggedOverpayment": {
+          "type": "boolean"
+        },
+        "notes": {
+          "type": "string"
+        },
+        "inquiryId": {
+          "type": "string"
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": "string"
+        }
       },
-      "required": ["id", "bookingReference", "clientName", "date", "quoteAmount", "paymentStatus", "bookingStatus"]
+      "required": [
+        "id",
+        "bookingReference",
+        "clientName",
+        "date",
+        "quoteAmount",
+        "paymentStatus",
+        "bookingStatus"
+      ]
     },
     "Client": {
       "title": "Client",
       "description": "Studio CRM client record",
       "type": "object",
       "properties": {
-        "id": { "type": "string" },
-        "name": { "type": "string" },
-        "email": { "type": "string" },
-        "phone": { "type": "string" },
-        "whatsapp": { "type": "string" },
-        "notes": { "type": "string" },
-        "inquiriesCount": { "type": "number" },
-        "bookingsCount": { "type": "number" },
-        "completedShootsCount": { "type": "number" },
-        "totalRevenue": { "type": "number" },
-        "createdAt": { "type": "string" },
-        "updatedAt": { "type": "string" }
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "email": {
+          "type": "string"
+        },
+        "phone": {
+          "type": "string"
+        },
+        "whatsapp": {
+          "type": "string"
+        },
+        "notes": {
+          "type": "string"
+        },
+        "inquiriesCount": {
+          "type": "number"
+        },
+        "bookingsCount": {
+          "type": "number"
+        },
+        "completedShootsCount": {
+          "type": "number"
+        },
+        "totalRevenue": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": "string"
+        }
       },
-      "required": ["id", "name", "email", "phone"]
+      "required": [
+        "id",
+        "name",
+        "email",
+        "phone"
+      ]
     },
     "Expense": {
       "title": "Expense",
       "description": "Studio operational expenditure",
       "type": "object",
       "properties": {
-        "id": { "type": "string" },
-        "date": { "type": "string" },
-        "category": { "type": "string" },
-        "amount": { "type": "number" },
-        "description": { "type": "string" },
-        "paymentMethod": { "type": "string" },
-        "receiptRef": { "type": "string" },
-        "notes": { "type": "string" },
-        "createdBy": { "type": "string" },
-        "createdAt": { "type": "string" },
-        "updatedAt": { "type": "string" }
+        "id": {
+          "type": "string"
+        },
+        "date": {
+          "type": "string"
+        },
+        "category": {
+          "type": "string"
+        },
+        "amount": {
+          "type": "number"
+        },
+        "description": {
+          "type": "string"
+        },
+        "paymentMethod": {
+          "type": "string"
+        },
+        "receiptRef": {
+          "type": "string"
+        },
+        "notes": {
+          "type": "string"
+        },
+        "createdBy": {
+          "type": "string"
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": "string"
+        }
       },
-      "required": ["id", "date", "category", "amount", "description"]
+      "required": [
+        "id",
+        "date",
+        "category",
+        "amount",
+        "description"
+      ]
     },
     "PortfolioItem": {
       "title": "PortfolioItem",
       "description": "Curated studio photography showcase work",
       "type": "object",
       "properties": {
-        "id": { "type": "string" },
-        "title": { "type": "string" },
-        "category": { "type": "string" },
-        "categoryLabel": { "type": "string" },
-        "image": { "type": "string" },
-        "thumbnail": { "type": "string" },
-        "alt": { "type": "string" },
-        "location": { "type": "string" },
-        "date": { "type": "string" },
-        "description": { "type": "string" },
-        "featured": { "type": "boolean" },
-        "orientation": { "type": "string" },
-        "aspectRatio": { "type": "string" },
-        "cameraSettings": { "type": "object" },
-        "isHero": { "type": "boolean" },
-        "isPublished": { "type": "boolean" },
-        "order": { "type": "number" }
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "category": {
+          "type": "string"
+        },
+        "categoryLabel": {
+          "type": "string"
+        },
+        "image": {
+          "type": "string"
+        },
+        "thumbnail": {
+          "type": "string"
+        },
+        "alt": {
+          "type": "string"
+        },
+        "location": {
+          "type": "string"
+        },
+        "date": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "featured": {
+          "type": "boolean"
+        },
+        "orientation": {
+          "type": "string"
+        },
+        "aspectRatio": {
+          "type": "string"
+        },
+        "cameraSettings": {
+          "type": "object"
+        },
+        "isHero": {
+          "type": "boolean"
+        },
+        "isPublished": {
+          "type": "boolean"
+        },
+        "order": {
+          "type": "number"
+        }
       },
-      "required": ["id", "title", "category", "image"]
+      "required": [
+        "id",
+        "title",
+        "category",
+        "image"
+      ]
     },
     "ServiceItem": {
       "title": "ServiceItem",
       "description": "Studio service tier and package",
       "type": "object",
       "properties": {
-        "id": { "type": "string" },
-        "title": { "type": "string" },
-        "category": { "type": "string" },
-        "tagline": { "type": "string" },
-        "description": { "type": "string" },
-        "highlights": { "type": "array" },
-        "deliverables": { "type": "array" },
-        "sampleImage": { "type": "string" },
-        "priceAmount": { "type": "number" },
-        "quoteRangeText": { "type": "string" },
-        "isEnabled": { "type": "boolean" },
-        "order": { "type": "number" }
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "category": {
+          "type": "string"
+        },
+        "tagline": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "highlights": {
+          "type": "array"
+        },
+        "deliverables": {
+          "type": "array"
+        },
+        "sampleImage": {
+          "type": "string"
+        },
+        "priceAmount": {
+          "type": "number"
+        },
+        "quoteRangeText": {
+          "type": "string"
+        },
+        "isEnabled": {
+          "type": "boolean"
+        },
+        "order": {
+          "type": "number"
+        }
       },
-      "required": ["id", "title", "category", "priceAmount"]
+      "required": [
+        "id",
+        "title",
+        "category",
+        "priceAmount"
+      ]
     },
     "Settings": {
       "title": "Settings",
       "description": "Studio global configuration and metadata",
       "type": "object",
       "properties": {
-        "brandName": { "type": "string" },
-        "tagline": { "type": "string" },
-        "phone": { "type": "string" },
-        "whatsappNumber": { "type": "string" },
-        "whatsappDefaultMessage": { "type": "string" },
-        "email": { "type": "string" },
-        "location": { "type": "string" },
-        "availabilityNotice": { "type": "string" },
-        "heroImage": { "type": "string" },
-        "heroAlt": { "type": "string" },
-        "photographerPortrait": { "type": "string" },
-        "photographerPortraitAlt": { "type": "string" },
-        "socials": { "type": "array" }
+        "brandName": {
+          "type": "string"
+        },
+        "tagline": {
+          "type": "string"
+        },
+        "phone": {
+          "type": "string"
+        },
+        "whatsappNumber": {
+          "type": "string"
+        },
+        "whatsappDefaultMessage": {
+          "type": "string"
+        },
+        "email": {
+          "type": "string"
+        },
+        "location": {
+          "type": "string"
+        },
+        "availabilityNotice": {
+          "type": "string"
+        },
+        "heroImage": {
+          "type": "string"
+        },
+        "heroAlt": {
+          "type": "string"
+        },
+        "photographerPortrait": {
+          "type": "string"
+        },
+        "photographerPortraitAlt": {
+          "type": "string"
+        },
+        "socials": {
+          "type": "array"
+        }
       }
     },
     "AdminUser": {
@@ -164,74 +410,311 @@
       "description": "Studio administrative user credentials",
       "type": "object",
       "properties": {
-        "id": { "type": "string" },
-        "username": { "type": "string" },
-        "name": { "type": "string" },
-        "role": { "type": "string" },
-        "passwordHash": { "type": "string" },
-        "mustChangePassword": { "type": "boolean" },
-        "createdAt": { "type": "string" },
-        "lastLoginAt": { "type": "string" }
+        "id": {
+          "type": "string"
+        },
+        "username": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string"
+        },
+        "passwordHash": {
+          "type": "string"
+        },
+        "mustChangePassword": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "lastLoginAt": {
+          "type": "string"
+        }
       },
-      "required": ["id", "username", "passwordHash"]
+      "required": [
+        "id",
+        "username",
+        "passwordHash"
+      ]
     },
     "Session": {
       "title": "Session",
       "description": "Active admin session token",
       "type": "object",
       "properties": {
-        "token": { "type": "string" },
-        "userId": { "type": "string" },
-        "username": { "type": "string" },
-        "createdAt": { "type": "string" },
-        "expiresAt": { "type": "string" }
+        "token": {
+          "type": "string"
+        },
+        "userId": {
+          "type": "string"
+        },
+        "username": {
+          "type": "string"
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "expiresAt": {
+          "type": "string"
+        }
       },
-      "required": ["token", "userId", "expiresAt"]
+      "required": [
+        "token",
+        "userId",
+        "expiresAt"
+      ]
     },
     "AuditLog": {
       "title": "AuditLog",
       "description": "Compliance audit entry",
       "type": "object",
       "properties": {
-        "id": { "type": "string" },
-        "action": { "type": "string" },
-        "adminUsername": { "type": "string" },
-        "recordType": { "type": "string" },
-        "recordId": { "type": "string" },
-        "details": { "type": "string" },
-        "timestamp": { "type": "string" }
+        "id": {
+          "type": "string"
+        },
+        "action": {
+          "type": "string"
+        },
+        "adminUsername": {
+          "type": "string"
+        },
+        "recordType": {
+          "type": "string"
+        },
+        "recordId": {
+          "type": "string"
+        },
+        "details": {
+          "type": "string"
+        },
+        "timestamp": {
+          "type": "string"
+        }
       },
-      "required": ["id", "action", "timestamp"]
+      "required": [
+        "id",
+        "action",
+        "timestamp"
+      ]
     },
     "AnalyticsEvent": {
       "title": "AnalyticsEvent",
       "description": "Telemetry event",
       "type": "object",
       "properties": {
-        "id": { "type": "string" },
-        "eventType": { "type": "string" },
-        "metadata": { "type": "object" },
-        "timestamp": { "type": "string" }
+        "id": {
+          "type": "string"
+        },
+        "eventType": {
+          "type": "string"
+        },
+        "metadata": {
+          "type": "object"
+        },
+        "timestamp": {
+          "type": "string"
+        }
       },
-      "required": ["id", "eventType", "timestamp"]
+      "required": [
+        "id",
+        "eventType",
+        "timestamp"
+      ]
     },
     "ConversionRecord": {
       "title": "ConversionRecord",
       "description": "Currency conversion historical audit record",
       "type": "object",
       "properties": {
-        "id": { "type": "string" },
-        "originalAmount": { "type": "number" },
-        "originalCurrency": { "type": "string" },
-        "exchangeRate": { "type": "number" },
-        "convertedAmount": { "type": "number" },
-        "convertedCurrency": { "type": "string" },
-        "rateType": { "type": "string" },
-        "provider": { "type": "string" },
-        "convertedAt": { "type": "string" },
-        "note": { "type": "string" }
+        "id": {
+          "type": "string"
+        },
+        "originalAmount": {
+          "type": "number"
+        },
+        "originalCurrency": {
+          "type": "string"
+        },
+        "exchangeRate": {
+          "type": "number"
+        },
+        "convertedAmount": {
+          "type": "number"
+        },
+        "convertedCurrency": {
+          "type": "string"
+        },
+        "rateType": {
+          "type": "string"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "convertedAt": {
+          "type": "string"
+        },
+        "note": {
+          "type": "string"
+        }
       },
-      "required": ["id", "originalAmount", "originalCurrency", "exchangeRate", "convertedAmount", "convertedAt"]
+      "required": [
+        "id",
+        "originalAmount",
+        "originalCurrency",
+        "exchangeRate",
+        "convertedAmount",
+        "convertedAt"
+      ]
+    },
+    "FinancialEvent": {
+      "title": "FinancialEvent",
+      "description": "Append-only payment, refund and legacy opening balance event",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "bookingId": {
+          "type": "string"
+        },
+        "bookingReference": {
+          "type": "string"
+        },
+        "clientId": {
+          "type": "string"
+        },
+        "eventType": {
+          "type": "string"
+        },
+        "component": {
+          "type": "string"
+        },
+        "amount": {
+          "type": "number"
+        },
+        "currency": {
+          "type": "string"
+        },
+        "eventDate": {
+          "type": "string"
+        },
+        "recordedAt": {
+          "type": "string"
+        },
+        "paymentMethod": {
+          "type": "string"
+        },
+        "reference": {
+          "type": "string"
+        },
+        "notes": {
+          "type": "string"
+        },
+        "actor": {
+          "type": "string"
+        },
+        "idempotencyKey": {
+          "type": "string"
+        },
+        "relatedEventId": {
+          "type": "string"
+        },
+        "legacyDateUnknown": {
+          "type": "boolean"
+        },
+        "clientName": {
+          "type": "string"
+        },
+        "serviceTitle": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "eventType",
+        "amount",
+        "currency",
+        "recordedAt",
+        "paymentMethod",
+        "actor",
+        "idempotencyKey"
+      ]
+    },
+    "ExpenseAdjustment": {
+      "title": "ExpenseAdjustment",
+      "description": "Append-only signed correction to an immutable expense",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "expenseId": {
+          "type": "string"
+        },
+        "amount": {
+          "type": "number"
+        },
+        "date": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "paymentMethod": {
+          "type": "string"
+        },
+        "reference": {
+          "type": "string"
+        },
+        "notes": {
+          "type": "string"
+        },
+        "recordedAt": {
+          "type": "string"
+        },
+        "actor": {
+          "type": "string"
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "expenseId",
+        "amount",
+        "date",
+        "reason",
+        "paymentMethod",
+        "recordedAt",
+        "actor",
+        "idempotencyKey"
+      ]
+    },
+    "ExpenseBalance": {
+      "title": "ExpenseBalance",
+      "description": "Concurrency guard for immutable expense adjustments",
+      "type": "object",
+      "properties": {
+        "expenseId": {
+          "type": "string"
+        },
+        "currentAmount": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "expenseId",
+        "currentAmount",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -282,6 +765,18 @@
     "/conversionHistory/{conversionId}": {
       "schema": "ConversionRecord",
       "description": "Currency conversion logs"
+    },
+    "/financialEvents/{financialEventId}": {
+      "schema": "FinancialEvent",
+      "description": "Immutable booking payments, refunds and explicitly identified opening balances"
+    },
+    "/expenseAdjustments/{expenseAdjustmentId}": {
+      "schema": "ExpenseAdjustment",
+      "description": "Immutable signed corrections to expense records"
+    },
+    "/expenseBalances/{expenseId}": {
+      "schema": "ExpenseBalance",
+      "description": "Current net amount used to serialize append-only expense corrections"
     }
   }
 }

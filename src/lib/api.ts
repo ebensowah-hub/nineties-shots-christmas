@@ -604,6 +604,68 @@ export async function clearConversionHistory(): Promise<void> {
 }
 
 // ==================== FINANCE & EXPENSES API ====================
+
+export async function recordBookingPayment(id: string, input: {
+  amount: number; component: 'deposit' | 'additional_payment' | 'final_payment';
+  eventDate: string; paymentMethod: string; reference?: string; notes?: string; idempotencyKey?: string;
+}): Promise<any> {
+  const res = await fetch(`/api/admin/bookings/${encodeURIComponent(id)}/payments`, {
+    method: 'POST', headers: getAuthHeaders(),
+    body: JSON.stringify({ ...input, idempotencyKey: input.idempotencyKey || crypto.randomUUID() })
+  });
+  const data = await res.json().catch(() => ({ error: 'Failed to record payment' }));
+  if (!res.ok) throw new Error(data.message || data.error || 'Failed to record payment');
+  return data;
+}
+
+export async function recordBookingRefund(id: string, input: {
+  amount: number; eventDate: string; paymentMethod: string; reference?: string; notes?: string; idempotencyKey?: string;
+}): Promise<any> {
+  const res = await fetch(`/api/admin/bookings/${encodeURIComponent(id)}/refunds`, {
+    method: 'POST', headers: getAuthHeaders(),
+    body: JSON.stringify({ ...input, idempotencyKey: input.idempotencyKey || crypto.randomUUID() })
+  });
+  const data = await res.json().catch(() => ({ error: 'Failed to record refund' }));
+  if (!res.ok) throw new Error(data.message || data.error || 'Failed to record refund');
+  return data;
+}
+
+export async function recordBookingPaymentReversal(id: string, input: {
+  relatedEventId: string; amount: number; eventDate: string; reason: string; idempotencyKey?: string;
+}): Promise<any> {
+  const res = await fetch(`/api/admin/bookings/${encodeURIComponent(id)}/payment-reversals`, {
+    method: 'POST', headers: getAuthHeaders(),
+    body: JSON.stringify({ ...input, idempotencyKey: input.idempotencyKey || crypto.randomUUID() })
+  });
+  const data = await res.json().catch(() => ({ error: 'Failed to reverse payment entry' }));
+  if (!res.ok) throw new Error(data.message || data.error || 'Failed to reverse payment entry');
+  return data;
+}
+
+export async function getFinancialEvents(): Promise<any[]> {
+  const res = await fetch('/api/admin/finance/events', { headers: getAuthHeaders() });
+  if (!res.ok) throw new Error('Failed to load immutable financial events');
+  return res.json();
+}
+
+export async function recordExpenseAdjustment(id: string, input: {
+  amount: number; date: string; reason: string; paymentMethod: string; reference?: string; notes?: string; idempotencyKey?: string;
+}): Promise<any> {
+  const res = await fetch(`/api/admin/expenses/${encodeURIComponent(id)}/adjustments`, {
+    method: 'POST', headers: getAuthHeaders(),
+    body: JSON.stringify({ ...input, idempotencyKey: input.idempotencyKey || crypto.randomUUID() })
+  });
+  const data = await res.json().catch(() => ({ error: 'Failed to record expense adjustment' }));
+  if (!res.ok) throw new Error(data.message || data.error || 'Failed to record expense adjustment');
+  return data;
+}
+
+export async function getExpenseAdjustments(id: string): Promise<any[]> {
+  const res = await fetch(`/api/admin/expenses/${encodeURIComponent(id)}/adjustments`, { headers: getAuthHeaders() });
+  if (!res.ok) throw new Error('Failed to load expense adjustments');
+  return res.json();
+}
+
 export async function getFinanceOverview(params?: {
   timeRange?: string;
   startDate?: string;

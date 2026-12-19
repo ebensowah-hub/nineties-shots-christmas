@@ -15,7 +15,7 @@ const inquiryRateLimit = createPublicRateLimiter(
 const analyticsRateLimit = createPublicRateLimiter(
   60, 60 * 1000, 'Too many analytics events from this network. Please try again shortly.'
 );
-import { uploadPortfolioImage, MAX_FILE_SIZE_BYTES, checkStorageStatus } from './src/server/storageService';
+import { uploadPortfolioImage, deleteStorageImage, MAX_FILE_SIZE_BYTES, checkStorageStatus } from './src/server/storageService';
 import {
   getLiveRateToGHS,
   getAllRatesToGHS,
@@ -48,6 +48,10 @@ function sendOperationError(res: Response, err: any, fallbackMessage: string): v
     res.status(503).json({ error: 'STORAGE_UNAVAILABLE', message: 'Durable storage is temporarily unavailable. No financial changes were accepted.' });
     return;
   }
+  if (code === 'FINANCIAL_RECORD_LOCKED') {
+    res.status(409).json({ error: 'FINANCIAL_RECORD_LOCKED', message: err.message || 'Financial history is immutable. Record a payment, refund or adjustment instead.' });
+    return;
+  }
   if (code === 'INVALID_FINANCIAL_VALUE') {
     res.status(400).json({ error: 'VALIDATION_FAILED', message: err.message || 'Financial values are invalid.' });
     return;
@@ -62,10 +66,6 @@ function sendOperationError(res: Response, err: any, fallbackMessage: string): v
   }
   if (code === 'CLIENT_LINK_REVIEW_REQUIRED') {
     res.status(409).json({ error: 'CLIENT_LINK_REVIEW_REQUIRED', message: err.message || 'This legacy booking needs an explicit client-link review before deletion.' });
-    return;
-  }
-  if (code === 'FINANCIAL_RECORD_LOCKED') {
-    res.status(409).json({ error: 'FINANCIAL_RECORD_LOCKED', message: err.message || 'This booking has financial history and cannot be deleted.' });
     return;
   }
   if (code === 'RECORD_NOT_FOUND') {
@@ -86,6 +86,21 @@ async function startServer() {
   } else {
     throw new Error('TRUST_PROXY_HOPS must be a non-negative integer.');
   }
+
+  // Baseline browser security headers. HSTS is emitted only when Express
+  // recognizes the request as HTTPS through the configured trusted proxy.
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
+    res.setHeader('X-Download-Options', 'noopen');
+    res.setHeader('Content-Security-Policy-Report-Only',
+      "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'self' https://aistudio.google.com; img-src 'self' data: blob: https://res.cloudinary.com; font-src 'self' data: https://fonts.gstatic.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; script-src 'self' 'unsafe-inline'; connect-src 'self' https: wss:");
+    if (req.secure) res.setHeader('Strict-Transport-Security', 'max-age=15552000');
+    next();
+  });
+
   const rawPort = process.env.PORT;
   const nginxPort = process.env.NGINX_PORT ? parseInt(process.env.NGINX_PORT, 10) : null;
   const isBehindNginxProxy = Boolean(nginxPort && (process.env.CONTROL_PLANE_PORT || process.env.DEFAULT_APP_PORT));
@@ -412,24 +427,8 @@ async function startServer() {
       // could trigger remotely to deny the legitimate administrator access.
       const rateLimit = checkLoginRateLimit(clientIp, username);
       if (!rateLimit.allowed) {
-        if (rateLimit.isAccountLockout) {
-          await db.addAuditLog(
-            'Account Locked',
-            username,
-            'auth',
-            'admin-login',
-            `Login throttling triggered for this network.`
-          );
-        } else {
-          await db.addAuditLog(
-            'Failed Login Rate Limit',
-            String(username),
-            'auth',
-            'admin-login',
-            `IP rate limit triggered from IP ${clientIp}`
-          );
-        }
-
+        // Do not write one Firestore audit document per blocked request. The
+        // limiter is process-local and the rejection itself is observable via HTTP 429.
         res.status(429).json({
           error: rateLimit.message || 'Too many login attempts. Please try again later.',
           retryAfterSeconds: rateLimit.retryAfterSeconds
@@ -440,22 +439,14 @@ async function startServer() {
       const auth = await db.authenticateAdmin(String(username), String(password));
       if (!auth.success) {
         // Record failed attempt
-        const { isNowLocked } = recordFailedLogin(clientIp, username);
-        await db.addAuditLog(
-          'Failed Login Attempt',
-          String(username),
-          'auth',
-          'admin-login',
-          `Failed login attempt from IP ${clientIp}`
-        );
-
-        if (isNowLocked) {
+        const { shouldAudit } = recordFailedLogin(clientIp, username);
+        if (shouldAudit) {
           await db.addAuditLog(
-            'Account Locked',
+            'Failed Login Attempt',
             String(username),
             'auth',
             'admin-login',
-            `Account locked: reached failure threshold across network requests.`
+            `First failed attempt for this IP/username window from IP ${clientIp}`
           );
         }
 
@@ -719,52 +710,68 @@ async function startServer() {
   app.patch('/api/admin/bookings/:id', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
     try {
       const existing = await db.getBookingById(req.params.id);
-      if (!existing) {
-        res.status(404).json({ error: 'Booking not found' });
+      if (!existing) { res.status(404).json({ error: 'Booking not found' }); return; }
+      const protectedFields = ['depositAmount', 'additionalPayment', 'finalPayment', 'refundAmount', 'totalPaid', 'paymentStatus'];
+      if (protectedFields.some(field => Object.prototype.hasOwnProperty.call(req.body || {}, field))) {
+        res.status(409).json({ error: 'FINANCIAL_RECORD_LOCKED', message: 'Payments and refunds must be recorded through the immutable financial event endpoints.' });
         return;
       }
-
-      // Merge current and updated fields for holistic financial integrity check
       const mergedFinance = {
         quoteAmount: req.body.quoteAmount !== undefined ? req.body.quoteAmount : existing.quoteAmount,
-        depositAmount: req.body.depositAmount !== undefined ? req.body.depositAmount : existing.depositAmount,
-        additionalPayment: req.body.additionalPayment !== undefined ? req.body.additionalPayment : existing.additionalPayment,
-        finalPayment: req.body.finalPayment !== undefined ? req.body.finalPayment : existing.finalPayment,
-        refundAmount: req.body.refundAmount !== undefined ? req.body.refundAmount : existing.refundAmount,
         originalAmount: req.body.originalAmount !== undefined ? req.body.originalAmount : existing.originalAmount,
         exchangeRate: req.body.exchangeRate !== undefined ? req.body.exchangeRate : existing.exchangeRate
       };
-
       const finValidation = validateFinancialFields(mergedFinance);
       if (!finValidation.valid) {
-        res.status(400).json({
-          error: 'Validation failed: Invalid financial values',
-          details: finValidation.errors
-        });
+        res.status(400).json({ error: 'Validation failed: Invalid financial values', details: finValidation.errors });
         return;
       }
-
       const updates = {
         ...req.body,
-        quoteAmount: finValidation.sanitized.quoteAmount,
-        depositAmount: finValidation.sanitized.depositAmount,
-        additionalPayment: finValidation.sanitized.additionalPayment,
-        finalPayment: finValidation.sanitized.finalPayment,
-        refundAmount: finValidation.sanitized.refundAmount,
-        originalAmount: finValidation.sanitized.originalAmount,
-        exchangeRate: finValidation.sanitized.exchangeRate
+        ...(req.body.quoteAmount !== undefined ? { quoteAmount: finValidation.sanitized.quoteAmount } : {}),
+        ...(req.body.originalAmount !== undefined ? { originalAmount: finValidation.sanitized.originalAmount } : {}),
+        ...(req.body.exchangeRate !== undefined ? { exchangeRate: finValidation.sanitized.exchangeRate } : {})
       };
-
       const updated = await db.updateBooking(req.params.id, updates, req.adminUser!.username);
-      if (!updated) {
-        res.status(404).json({ error: 'Booking not found' });
-        return;
-      }
+      if (!updated) { res.status(404).json({ error: 'Booking not found' }); return; }
       res.json(updated);
-    } catch (err) {
-      sendOperationError(res, err, 'Failed to update booking');
-    }
+    } catch (err) { sendOperationError(res, err, 'Failed to update booking'); }
   });
+
+  app.post('/api/admin/bookings/:id/payments', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const event = await db.recordBookingPayment(req.params.id, {
+        amount: req.body.amount, component: req.body.component, eventDate: req.body.eventDate,
+        paymentMethod: req.body.paymentMethod, reference: req.body.reference,
+        notes: req.body.notes, idempotencyKey: req.body.idempotencyKey
+      }, req.adminUser!.username);
+      res.status(201).json(event);
+    } catch (err) { sendOperationError(res, err, 'Failed to record payment'); }
+  });
+
+  app.post('/api/admin/bookings/:id/refunds', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const event = await db.recordBookingRefund(req.params.id, {
+        amount: req.body.amount, eventDate: req.body.eventDate, paymentMethod: req.body.paymentMethod,
+        reference: req.body.reference, notes: req.body.notes, idempotencyKey: req.body.idempotencyKey
+      }, req.adminUser!.username);
+      res.status(201).json(event);
+    } catch (err) { sendOperationError(res, err, 'Failed to record refund'); }
+  });
+
+  app.post('/api/admin/bookings/:id/payment-reversals', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const event = await db.recordBookingPaymentReversal(req.params.id, {
+        relatedEventId: req.body.relatedEventId, amount: req.body.amount,
+        eventDate: req.body.eventDate, reason: req.body.reason, idempotencyKey: req.body.idempotencyKey
+      }, req.adminUser!.username);
+      res.status(201).json(event);
+    } catch (err) { sendOperationError(res, err, 'Failed to reverse payment entry'); }
+  });
+
+  app.get('/api/admin/finance/events', requireAdminAuth, asyncRoute(async (_req: AuthenticatedRequest, res) => {
+    res.json(await db.getFinancialEvents());
+  }));
 
   app.delete('/api/admin/bookings/:id', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
     try {
@@ -882,6 +889,7 @@ async function startServer() {
       });
     },
     async (req: AuthenticatedRequest, res: Response) => {
+      let uploadedImageUrl: string | undefined;
       try {
         let buffer: Buffer | null = null;
         let originalName = 'upload.jpg';
@@ -905,6 +913,7 @@ async function startServer() {
         }
 
         const result = await uploadPortfolioImage(buffer, originalName, mimeType);
+        uploadedImageUrl = result.url;
 
         await db.addAuditLog(
           'Portfolio Image Uploaded',
@@ -924,6 +933,18 @@ async function startServer() {
           browserNotice: result.browserNotice
         });
       } catch (err: any) {
+        if (uploadedImageUrl) {
+          try {
+            const cleaned = await deleteStorageImage(uploadedImageUrl);
+            if (!cleaned) console.warn('[Storage] Uploaded image could not be compensated after audit failure:', uploadedImageUrl);
+          } catch (cleanupError: any) {
+            console.warn('[Storage] Uploaded image compensation failed:', cleanupError?.message || cleanupError);
+          }
+        }
+        if (err?.code === 'STORAGE_UNAVAILABLE') {
+          sendStorageAwareError(res, err, 'Image upload could not be finalized because durable audit storage is unavailable.');
+          return;
+        }
         const isStorageError = err.message?.includes('[PORTFOLIO UPLOAD ERROR]') || err.message?.includes('Cloud media storage unavailable');
         if (isStorageError) {
           console.error('[PORTFOLIO UPLOAD ERROR]', err.message);
@@ -1119,6 +1140,28 @@ async function startServer() {
       sendOperationError(res, err, 'Failed to create expense entry');
     }
   });
+
+  app.post('/api/admin/expenses/:id/adjustments', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const adjustment = await db.createExpenseAdjustment(req.params.id, {
+        amount: req.body.amount,
+        date: req.body.date,
+        reason: req.body.reason,
+        paymentMethod: req.body.paymentMethod,
+        reference: req.body.reference,
+        notes: req.body.notes,
+        idempotencyKey: req.body.idempotencyKey
+      }, req.adminUser!.username);
+      res.status(201).json(adjustment);
+    } catch (err) {
+      sendOperationError(res, err, 'Failed to record expense adjustment');
+    }
+  });
+
+  app.get('/api/admin/expenses/:id/adjustments', requireAdminAuth, asyncRoute(async (req: AuthenticatedRequest, res) => {
+    const adjustments = (await db.getExpenseAdjustments()).filter(item => item.expenseId === req.params.id);
+    res.json(adjustments);
+  }));
 
   app.get('/api/admin/expenses/:id', requireAdminAuth, asyncRoute(async (req: AuthenticatedRequest, res) => {
     const expense = await db.getExpenseById(req.params.id);
@@ -1336,6 +1379,57 @@ async function startServer() {
     } catch (err) {
       sendStorageAwareError(res, err, 'Failed to clear conversion history.');
     }
+  });
+
+  // ==================== FRONTEND DELIVERY DIAGNOSTICS ====================
+  // Temporary staging-safe diagnostics: confirm the exact built entry point and
+  // assets present in the container, and record browser requests for static files.
+  app.get('/api/diagnostics/frontend', (_req, res) => {
+    try {
+      const distPath = path.join(process.cwd(), 'dist');
+      const indexPath = path.join(distPath, 'index.html');
+      if (!fs.existsSync(indexPath)) {
+        res.status(503).json({ status: 'missing', indexHtml: false, assets: [] });
+        return;
+      }
+
+      const html = fs.readFileSync(indexPath, 'utf8');
+      const assetPaths = Array.from(new Set(
+        html.match(/(?:src|href)=["'](\/assets\/[^"']+)["']/g) || []
+      )).map((attribute) => attribute.replace(/^(?:src|href)=["']|["']$/g, ''));
+
+      const assets = assetPaths.map((assetPath) => {
+        const diskPath = path.resolve(distPath, assetPath.slice(1));
+        const insideDist = diskPath.startsWith(distPath + path.sep);
+        const exists = insideDist && fs.existsSync(diskPath) && fs.statSync(diskPath).isFile();
+        return {
+          path: assetPath,
+          exists,
+          bytes: exists ? fs.statSync(diskPath).size : 0
+        };
+      });
+
+      res.json({
+        status: assets.every((asset) => asset.exists) ? 'ok' : 'degraded',
+        indexHtml: true,
+        htmlBytes: Buffer.byteLength(html),
+        rootMountPresent: html.includes('id="root"'),
+        assets
+      });
+    } catch (error) {
+      console.error('[FRONTEND DIAGNOSTICS] Failed:', error);
+      res.status(500).json({ status: 'error' });
+    }
+  });
+
+  // Log browser delivery outcomes for the entry point and Vite-generated assets.
+  app.use((req, res, next) => {
+    if (req.method === 'GET' && (req.path === '/' || req.path === '/index.html' || req.path.startsWith('/assets/'))) {
+      res.on('finish', () => {
+        console.log(`[FRONTEND DELIVERY] ${req.method} ${req.path} -> ${res.statusCode} content-type=${res.getHeader('content-type') || 'unset'}`);
+      });
+    }
+    next();
   });
 
   // ==================== API 404 GUARD ====================
