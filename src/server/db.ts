@@ -1409,6 +1409,24 @@ export class Database {
         );
         transaction.set(clientRef, sanitizeForFirestore(client));
         transaction.set(firestore.collection('inquiries').doc(inquiry.id), sanitizeForFirestore(inquiry));
+        // Durable notification outbox: committed atomically with the inquiry.
+        // Delivery is deliberately disabled until the administrator recipient and
+        // verified sender are configured in the hosting secret store.
+        const notificationRef = firestore.collection('notificationOutbox').doc(`inquiry_${inquiry.id}`);
+        transaction.set(notificationRef, sanitizeForFirestore({
+          id: `inquiry_${inquiry.id}`,
+          type: 'new_inquiry',
+          inquiryId: inquiry.id,
+          reference: inquiry.reference,
+          status: 'pending_configuration',
+          attempts: 0,
+          createdAt: now,
+          updatedAt: now,
+          nextAttemptAt: null,
+          sentAt: null,
+          providerMessageId: null,
+          lastError: null
+        }));
         transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
         return inquiry;
       });
