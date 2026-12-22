@@ -38,6 +38,12 @@ jobs:
           node-version: 22
           cache: npm
 
+      - name: Set up Java for Firebase Emulator
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
       - name: Install dependencies
         run: npm install --no-audit --no-fund
 
@@ -48,9 +54,10 @@ jobs:
         run: npm run build
 
       - name: Financial integrity tests
-        run: |
-          npm run test:finance
-          npm run test:finance:transactions
+        run: npm run test:finance
+
+      - name: Firestore transaction tests (Firebase Emulator)
+        run: npx --yes firebase-tools@latest emulators:exec --only firestore --project demo-nineties-shots-finance "npm run test:finance:transactions"
 
       - name: Login rate-limit tests
         run: npm run test:login-rate-limit
