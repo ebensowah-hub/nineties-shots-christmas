@@ -11,6 +11,13 @@ This work is isolated to the `feat/inquiry-notifications-incident-alerts` develo
 - Login and public-request rate limits are in process memory, so they are not shared across multiple instances and reset on restart.
 - Cloudinary upload credentials and the intended staging Firebase target still require runtime verification; secret values must never be copied into source control or chat.
 
+## Implementation progress
+
+- [x] Added a Firestore `notificationOutbox` document to the same strict-mode transaction that creates each inquiry. The outbox item uses a stable document ID derived from the inquiry ID and starts in `pending_configuration`.
+- [ ] Provider dispatch, bounded retries, admin delivery visibility, diagnostics, and incident-state handling are not implemented yet.
+- [ ] Email delivery remains intentionally inactive until the administrator recipient and verified sender are created and configured directly in Render staging.
+- [ ] No Render settings, secrets, production services, deployments, or merges have been changed.
+
 ## Required design
 
 ### Inquiry notification delivery
