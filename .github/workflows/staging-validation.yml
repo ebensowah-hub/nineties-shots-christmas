@@ -1,0 +1,62 @@
+name: Staging branch validation
+
+on:
+  push:
+    branches:
+      - feat/inquiry-notifications-incident-alerts
+  pull_request:
+    branches:
+      - main
+      - master
+    paths:
+      - "src/**"
+      - "scripts/**"
+      - "server.ts"
+      - "package.json"
+      - "package-lock.json"
+      - "tsconfig.json"
+      - ".github/workflows/staging-validation.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: staging-validation-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: TypeScript check
+        run: npm run lint
+
+      - name: Production build
+        run: npm run build
+
+      - name: Financial integrity tests
+        run: |
+          npm run test:finance
+          npm run test:finance:transactions
+
+      - name: Login rate-limit tests
+        run: npm run test:login-rate-limit
+
+      - name: Cloudinary isolation tests
+        run: npm run test:cloudinary-isolation
+
+      - name: Production preflight
+        run: npm run check:prod
