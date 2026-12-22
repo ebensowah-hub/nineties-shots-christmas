@@ -1093,8 +1093,20 @@ export class Database {
       const sessionSnap = await sessionRef.get();
       if (!sessionSnap.exists) return null;
 
-      const session = sessionSnap.data() as Session;
-      if (new Date(session.expiresAt) < new Date()) {
+      const session = sessionSnap.data() as Partial<Session> | undefined;
+      const expiresAtMs = typeof session?.expiresAt === 'string'
+        ? Date.parse(session.expiresAt)
+        : Number.NaN;
+
+      // Fail closed: missing, malformed, or expired expiry values must never
+      // produce an authenticated administrator session.
+      if (
+        !session ||
+        typeof session.userId !== 'string' ||
+        !session.userId.trim() ||
+        !Number.isFinite(expiresAtMs) ||
+        expiresAtMs <= Date.now()
+      ) {
         await sessionRef.delete();
         return null;
       }
