@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - feat/inquiry-notifications-incident-alerts
+      - fix/strict-admin-session-expiry
   pull_request:
     branches:
       - main
