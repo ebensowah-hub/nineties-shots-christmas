@@ -1,6 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { ActivePage, CategorySlug } from '../types';
-import { siteConfig } from '../data/siteConfig';
+import { ActivePage, CategorySlug, SiteConfig } from '../types';
 import { BrandLogo } from './BrandLogo';
 import { Menu, X, ArrowUpRight, Instagram, MessageCircle } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
@@ -9,9 +8,10 @@ import { useCinematicMotion } from '../lib/motion';
 interface NavbarProps {
   activePage: ActivePage;
   onNavigate: (page: ActivePage, category?: CategorySlug) => void;
+  settings: SiteConfig;
 }
 
-export const Navbar: React.FC<NavbarProps> = ({ activePage, onNavigate }) => {
+export const Navbar: React.FC<NavbarProps> = ({ activePage, onNavigate, settings }) => {
   const { reduceMotion, cinematicEase } = useCinematicMotion();
   const [isScrolled, setIsScrolled] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -202,23 +202,23 @@ export const Navbar: React.FC<NavbarProps> = ({ activePage, onNavigate }) => {
             {/* Mobile Footer & Socials in Menu */}
             <div className="pt-6 border-t border-neutral-900 space-y-3">
               <div className="text-xs text-neutral-400 font-mono">
-                {siteConfig.contact.email ? (
-                  <a href={`mailto:${siteConfig.contact.email}`} className="hover:text-white">
-                    {siteConfig.contact.email}
+                {settings.contact.email ? (
+                  <a href={`mailto:${settings.contact.email}`} className="hover:text-white">
+                    {settings.contact.email}
                   </a>
                 ) : (
                   <a
-                    href={`https://wa.me/${siteConfig.contact.whatsappNumber.replace(/[^0-9]/g, '')}`}
+                    href={`https://wa.me/${settings.contact.whatsappNumber.replace(/[^0-9]/g, '')}`}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="hover:text-white"
                   >
-                    WhatsApp: {siteConfig.contact.phone || siteConfig.contact.whatsappNumber}
+                    WhatsApp: {settings.contact.phone || settings.contact.whatsappNumber}
                   </a>
                 )}
               </div>
               <div className="flex items-center gap-5">
-                {siteConfig.socials.map(social => (
+                {settings.socials.map(social => (
                   <a
                     key={social.platform}
                     href={social.url}
