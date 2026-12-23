@@ -45,6 +45,47 @@ function getAuthHeaders(): HeadersInit {
   };
 }
 
+export interface AdminStorageDiagnostic {
+  available: boolean;
+  activeStorageMode: string;
+  storageProvider: string;
+  cloudName: string;
+  folder: string;
+  configured: boolean;
+  diagnosticInfo: string;
+  error?: string;
+}
+
+export async function getAdminStorageDiagnostics(): Promise<{
+  database: { healthy: boolean; status: string };
+  media: AdminStorageDiagnostic;
+}> {
+  const [healthResponse, mediaResponse] = await Promise.all([
+    fetch('/api/health', { cache: 'no-store' }),
+    fetch('/api/admin/portfolio/storage-status', {
+      method: 'GET',
+      headers: getAuthHeaders(),
+      cache: 'no-store'
+    })
+  ]);
+
+  const health = await healthResponse.json().catch(() => ({}));
+  const media = await mediaResponse.json().catch(() => ({}));
+
+  if (!mediaResponse.ok) {
+    const message = media?.message || media?.error || `Storage diagnostics failed (HTTP ${mediaResponse.status}).`;
+    throw new Error(message);
+  }
+
+  return {
+    database: {
+      healthy: healthResponse.ok && health?.status === 'ok',
+      status: health?.status || `HTTP ${healthResponse.status}`
+    },
+    media: media as AdminStorageDiagnostic
+  };
+}
+
 // ==================== PUBLIC API ====================
 export async function submitInquiry(formData: {
   clientName: string;
