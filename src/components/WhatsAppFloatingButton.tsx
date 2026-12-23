@@ -1,15 +1,15 @@
 import React, { useState } from 'react';
-import { siteConfig } from '../data/siteConfig';
+import { SiteConfig } from '../types';
 import { MessageSquare, X } from 'lucide-react';
 
-export const WhatsAppFloatingButton: React.FC = () => {
+export const WhatsAppFloatingButton: React.FC<{ settings: SiteConfig }> = ({ settings }) => {
   const [showTooltip, setShowTooltip] = useState(false);
 
   // Return early if no WhatsApp number is configured
-  if (!siteConfig.contact.whatsappNumber) return null;
+  if (!settings.contact.whatsappNumber) return null;
 
-  const cleanNumber = siteConfig.contact.whatsappNumber.replace(/[^0-9]/g, '');
-  const text = encodeURIComponent(siteConfig.contact.whatsappDefaultMessage);
+  const cleanNumber = settings.contact.whatsappNumber.replace(/[^0-9]/g, '');
+  const text = encodeURIComponent(settings.contact.whatsappDefaultMessage);
   const whatsappUrl = `https://wa.me/${cleanNumber}?text=${text}`;
 
   return (
