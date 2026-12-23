@@ -4,8 +4,10 @@
  */
 
 import React, { useState, useEffect } from 'react';
-import { ActivePage, CategorySlug, PortfolioItem, AdminUser } from './types';
+import { ActivePage, CategorySlug, PortfolioItem, AdminUser, SiteConfig } from './types';
 import { portfolioItems as staticPortfolioItems } from './data/portfolioData';
+import { siteConfig } from './data/siteConfig';
+import { normalizePublicSiteConfig } from './lib/publicSiteConfig';
 import { Navbar } from './components/Navbar';
 import { HomeView } from './components/HomeView';
 import { PortfolioView } from './components/PortfolioView';
@@ -31,7 +33,7 @@ export default function App() {
   
   // Dynamic Portfolio & Settings
   const [livePortfolio, setLivePortfolio] = useState<PortfolioItem[]>(staticPortfolioItems);
-  const [liveSettings, setLiveSettings] = useState<any>(null);
+  const [liveSettings, setLiveSettings] = useState<SiteConfig>(siteConfig);
 
   // Lightbox State
   const [lightboxOpen, setLightboxOpen] = useState(false);
@@ -60,23 +62,24 @@ export default function App() {
     initAuth();
   }, []);
 
-  // Hydrate live public portfolio data from API
-  useEffect(() => {
-    const hydrateData = async () => {
-      try {
-        const data = await getPublicData();
-        if (data.portfolio && data.portfolio.length > 0) {
-          setLivePortfolio(data.portfolio);
-        }
-        if (data.settings) {
-          setLiveSettings(data.settings);
-        }
-      } catch (err) {
-        // Silently use static fallback
+  // Hydrate public content from the server. Settings are normalized once so
+  // every public surface renders the same Firestore-backed values.
+  const refreshPublicData = async () => {
+    try {
+      const data = await getPublicData();
+      if (data.portfolio && data.portfolio.length > 0) {
+        setLivePortfolio(data.portfolio);
       }
-    };
+      if (data.settings) {
+        setLiveSettings(normalizePublicSiteConfig(data.settings));
+      }
+    } catch (err) {
+      console.error('Failed to refresh public site data; keeping last known settings.', err);
+    }
+  };
 
-    hydrateData();
+  useEffect(() => {
+    void refreshPublicData();
   }, []);
 
   // Sync with browser hash / navigation for deep linking
@@ -149,6 +152,7 @@ export default function App() {
     setIsAdminMode(false);
     window.location.hash = '';
     setActivePage('home');
+    void refreshPublicData();
   };
 
   // If in Admin Mode, render the dedicated Admin Portal
@@ -188,7 +192,7 @@ export default function App() {
       <CustomCursor />
 
       {/* Main Navigation */}
-      <Navbar activePage={activePage} onNavigate={handleNavigate} />
+      <Navbar activePage={activePage} onNavigate={handleNavigate} settings={liveSettings} />
 
       {/* Main Content Stage */}
       <main className="flex-1 w-full relative">
@@ -234,6 +238,7 @@ export default function App() {
             {activePage === 'contact' && (
               <ContactView
                 preselectedService={preselectedService}
+                settings={liveSettings}
               />
             )}
 
@@ -256,10 +261,10 @@ export default function App() {
       />
 
       {/* Unobtrusive Direct WhatsApp Floating Action */}
-      <WhatsAppFloatingButton />
+      <WhatsAppFloatingButton settings={liveSettings} />
 
       {/* Brand Footer */}
-      <Footer onNavigate={handleNavigate} />
+      <Footer onNavigate={handleNavigate} settings={liveSettings} />
     </div>
   );
 }

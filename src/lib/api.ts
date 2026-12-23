@@ -79,7 +79,7 @@ export async function getPublicData(): Promise<{
     const [pRes, sRes, cRes] = await Promise.all([
       fetch('/api/public/portfolio'),
       fetch('/api/public/services'),
-      fetch('/api/public/config')
+      fetch('/api/public/config', { cache: 'no-store' })
     ]);
 
     const portfolio = pRes.ok ? await pRes.json() : [];
@@ -93,7 +93,7 @@ export async function getPublicData(): Promise<{
 }
 
 export async function fetchPublicConfig(): Promise<Partial<SiteConfig>> {
-  const res = await fetch('/api/public/config');
+  const res = await fetch('/api/public/config', { cache: 'no-store' });
   if (!res.ok) throw new Error('Failed to load public config');
   return res.json();
 }

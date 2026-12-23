@@ -232,6 +232,10 @@ async function startServer() {
 
   // Public Configuration
   app.get('/api/public/config', async (req, res) => {
+    // Public contact details and social links are admin-managed; never serve a stale cached copy.
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
     try {
       const settings = await db.getSettings();
       res.json({

@@ -1,6 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { InquiryFormData } from '../types';
-import { siteConfig } from '../data/siteConfig';
+import { InquiryFormData, SiteConfig } from '../types';
 import { SectionHeading } from './SectionHeading';
 import { submitInquiry, trackEvent } from '../lib/api';
 import { 
@@ -20,9 +19,10 @@ import { useCinematicMotion } from '../lib/motion';
 
 interface ContactViewProps {
   preselectedService?: string;
+  settings: SiteConfig;
 }
 
-export const ContactView: React.FC<ContactViewProps> = ({ preselectedService }) => {
+export const ContactView: React.FC<ContactViewProps> = ({ preselectedService, settings }) => {
   const { reduceMotion, cinematicEase } = useCinematicMotion();
   const mapServiceToShootType = (service?: string): string => {
     if (!service) return 'Portraits';
@@ -122,8 +122,8 @@ export const ContactView: React.FC<ContactViewProps> = ({ preselectedService }) 
 
   // WhatsApp link generator using centralized configuration
   const getWhatsAppLink = () => {
-    const cleanNumber = siteConfig.contact.whatsappNumber.replace(/[^0-9]/g, '');
-    const text = encodeURIComponent(siteConfig.contact.whatsappDefaultMessage);
+    const cleanNumber = settings.contact.whatsappNumber.replace(/[^0-9]/g, '');
+    const text = encodeURIComponent(settings.contact.whatsappDefaultMessage);
     return `https://wa.me/${cleanNumber}?text=${text}`;
   };
 
@@ -159,7 +159,7 @@ export const ContactView: React.FC<ContactViewProps> = ({ preselectedService }) 
 
           {/* Contact Details Cards */}
           <div className="space-y-4 pt-2">
-            {siteConfig.contact.email && (
+            {settings.contact.email && (
               <div className="p-5 bg-neutral-950 border border-neutral-900 flex items-start gap-4">
                 <Mail className="w-4 h-4 text-neutral-400 mt-1" />
                 <div>
@@ -167,10 +167,10 @@ export const ContactView: React.FC<ContactViewProps> = ({ preselectedService }) 
                     EMAIL INQUIRIES
                   </span>
                   <a
-                    href={`mailto:${siteConfig.contact.email}`}
+                    href={`mailto:${settings.contact.email}`}
                     className="text-sm text-white font-mono hover:underline mt-0.5 block"
                   >
-                    {siteConfig.contact.email}
+                    {settings.contact.email}
                   </a>
                 </div>
               </div>
@@ -185,7 +185,7 @@ export const ContactView: React.FC<ContactViewProps> = ({ preselectedService }) 
                 </span>
                 <div className="flex items-center justify-between gap-3 mt-1">
                   <span className="text-sm font-mono text-white">
-                    {siteConfig.contact.phone || siteConfig.contact.whatsappNumber}
+                    {settings.contact.phone || settings.contact.whatsappNumber}
                   </span>
                   <a
                     href={getWhatsAppLink()}
@@ -207,7 +207,7 @@ export const ContactView: React.FC<ContactViewProps> = ({ preselectedService }) 
                   LOCATION & TRAVEL
                 </span>
                 <p className="text-xs text-neutral-300 font-mono mt-0.5">
-                  {siteConfig.contact.location}
+                  {settings.contact.location}
                 </p>
               </div>
             </div>
@@ -219,7 +219,7 @@ export const ContactView: React.FC<ContactViewProps> = ({ preselectedService }) 
                   AVAILABILITY NOTICE
                 </span>
                 <p className="text-xs text-neutral-400 font-light mt-0.5">
-                  {siteConfig.contact.availabilityNotice}
+                  {settings.contact.availabilityNotice}
                 </p>
               </div>
             </div>
