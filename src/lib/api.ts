@@ -93,7 +93,7 @@ export async function getPublicData(): Promise<{
 }
 
 export async function fetchPublicConfig(): Promise<Partial<SiteConfig>> {
-  const res = await fetch('/api/public/config');
+  const res = await fetch('/api/public/config', { cache: 'no-store' });
   if (!res.ok) throw new Error('Failed to load public config');
   return res.json();
 }
