@@ -79,7 +79,7 @@ export async function getPublicData(): Promise<{
     const [pRes, sRes, cRes] = await Promise.all([
       fetch('/api/public/portfolio'),
       fetch('/api/public/services'),
-      fetch('/api/public/config')
+      fetch('/api/public/config', { cache: 'no-store' })
     ]);
 
     const portfolio = pRes.ok ? await pRes.json() : [];
