@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { changeAdminPassword, revokeAllAdminSessions } from '../../lib/api';
+import { changeAdminPassword, revokeAllAdminSessions, getAdminStorageDiagnostics, AdminStorageDiagnostic } from '../../lib/api';
 import { CurrencyConverterTool } from './CurrencyConverterTool';
 import {
   Settings as SettingsIcon,
@@ -24,10 +24,27 @@ interface AdminSettingsProps {
   onUpdateSettings: (settings: any) => Promise<void>;
 }
 
-type SettingsSection = 'currency' | 'profile' | 'security';
+type SettingsSection = 'currency' | 'profile' | 'security' | 'storage';
 
 export const AdminSettings: React.FC<AdminSettingsProps> = ({ settings, onUpdateSettings }) => {
   const [activeSection, setActiveSection] = useState<SettingsSection>('currency');
+  const [storageLoading, setStorageLoading] = useState(false);
+  const [storageError, setStorageError] = useState<string | null>(null);
+  const [storageReport, setStorageReport] = useState<{ database: { healthy: boolean; status: string }; media: AdminStorageDiagnostic } | null>(null);
+
+  const runStorageDiagnostics = async () => {
+    setStorageLoading(true);
+    setStorageError(null);
+    try {
+      const report = await getAdminStorageDiagnostics();
+      setStorageReport(report);
+    } catch (err: any) {
+      setStorageError(err?.message || 'Unable to run storage diagnostics.');
+      setStorageReport(null);
+    } finally {
+      setStorageLoading(false);
+    }
+  };
 
   // Business fields
   const [phone, setPhone] = useState(settings?.phone || '020 806 6924');
@@ -196,6 +213,19 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({ settings, onUpdate
 
         <button
           type="button"
+          onClick={() => setActiveSection('storage')}
+          className={`px-4 py-2.5 flex items-center gap-2 uppercase tracking-wider font-bold transition-colors cursor-pointer ${
+            activeSection === 'storage'
+              ? 'bg-white text-black'
+              : 'bg-neutral-950 text-neutral-400 hover:text-white border border-neutral-800'
+          }`}
+        >
+          <SettingsIcon className="w-3.5 h-3.5" />
+          <span>Storage Diagnostics</span>
+        </button>
+
+        <button
+          type="button"
           onClick={() => setActiveSection('security')}
           className={`px-4 py-2.5 flex items-center gap-2 uppercase tracking-wider font-bold transition-colors cursor-pointer ${
             activeSection === 'security'
@@ -351,6 +381,54 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({ settings, onUpdate
             </div>
           </div>
         </form>
+      )}
+
+      {/* SECTION 4: READ-ONLY STORAGE DIAGNOSTICS */}
+      {activeSection === 'storage' && (
+        <div className="bg-neutral-950 border border-neutral-900 p-6 space-y-5 animate-fade-in">
+          <div className="border-b border-neutral-900 pb-3">
+            <h2 className="text-sm font-mono uppercase font-bold text-white tracking-wider">Read-only Storage Diagnostics</h2>
+            <p className="text-[11px] text-neutral-400 font-mono mt-2">
+              Checks Firestore readiness and Cloudinary configuration. This does not upload, modify, or delete any files or business records.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={runStorageDiagnostics}
+            disabled={storageLoading}
+            className="px-5 py-2.5 bg-white hover:bg-neutral-200 text-black text-xs font-mono uppercase tracking-wider font-bold disabled:opacity-50"
+          >
+            {storageLoading ? 'Checking storage...' : 'Run diagnostics'}
+          </button>
+          {storageError && (
+            <div role="alert" className="p-3 border border-red-900 bg-red-950/30 text-red-300 text-xs font-mono">{storageError}</div>
+          )}
+          {storageReport && (
+            <div className="space-y-4 text-xs font-mono">
+              <div className="border border-neutral-800 p-4 space-y-2">
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-neutral-300 uppercase">Firebase / Firestore readiness</span>
+                  <span className={storageReport.database.healthy ? 'text-emerald-400' : 'text-red-400'}>
+                    {storageReport.database.healthy ? 'HEALTHY' : 'NOT HEALTHY'}
+                  </span>
+                </div>
+                <p className="text-neutral-500">Health endpoint: {storageReport.database.status}</p>
+              </div>
+              <div className="border border-neutral-800 p-4 space-y-2">
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-neutral-300 uppercase">Cloudinary configuration</span>
+                  <span className={storageReport.media.configured ? 'text-emerald-400' : 'text-red-400'}>
+                    {storageReport.media.configured ? 'CONFIGURED' : 'MISSING CONFIGURATION'}
+                  </span>
+                </div>
+                <p className="text-neutral-400">Cloud: {storageReport.media.cloudName || 'Not configured'}</p>
+                <p className="text-neutral-400">Folder: {storageReport.media.folder}</p>
+                <p className="text-neutral-500">{storageReport.media.diagnosticInfo}</p>
+                <p className="text-amber-400">Configuration is not proof of a successful live upload. No upload test is performed here.</p>
+              </div>
+            </div>
+          )}
+        </div>
       )}
 
       {/* SECTION 3: SECURITY & PASSPHRASE */}
