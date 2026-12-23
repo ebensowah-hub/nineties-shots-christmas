@@ -16,7 +16,7 @@ export function normalizePublicSiteConfig(raw: unknown): SiteConfig {
       : {};
 
   const pickString = (candidate: unknown, fallback: string): string =>
-    typeof candidate === 'string' && candidate.trim() ? candidate.trim() : fallback;
+    typeof candidate === 'string' ? candidate.trim() : fallback;
 
   const socials = Array.isArray(value.socials)
     ? (value.socials.filter((item): item is SocialLink => {
@@ -50,6 +50,6 @@ export function normalizePublicSiteConfig(raw: unknown): SiteConfig {
         siteConfig.contact.availabilityNotice
       )
     },
-    socials: socials.length ? socials : siteConfig.socials
+    socials
   };
 }
