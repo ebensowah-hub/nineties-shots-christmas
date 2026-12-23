@@ -1,14 +1,14 @@
 import React from 'react';
-import { ActivePage, CategorySlug } from '../types';
-import { siteConfig } from '../data/siteConfig';
+import { ActivePage, CategorySlug, SiteConfig } from '../types';
 import { BrandLogo } from './BrandLogo';
 import { ArrowUp, ArrowUpRight, Lock } from 'lucide-react';
 
 interface FooterProps {
   onNavigate: (page: ActivePage, category?: CategorySlug) => void;
+  settings: SiteConfig;
 }
 
-export const Footer: React.FC<FooterProps> = ({ onNavigate }) => {
+export const Footer: React.FC<FooterProps> = ({ onNavigate, settings }) => {
   const scrollToTop = () => {
     const reduceMotion = typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     window.scrollTo({ top: 0, behavior: reduceMotion ? 'auto' : 'smooth' });
@@ -32,10 +32,10 @@ export const Footer: React.FC<FooterProps> = ({ onNavigate }) => {
               <BrandLogo size="lg" />
             </div>
             <p className="text-sm text-neutral-400 font-light max-w-sm leading-relaxed">
-              {siteConfig.manifesto.subheadline}
+              {settings.manifesto.subheadline}
             </p>
             <p className="text-xs font-mono text-neutral-500">
-              {siteConfig.contact.location} &bull; Worldwide Commissions
+              {settings.contact.location} &bull; Worldwide Commissions
             </p>
           </div>
 
@@ -67,26 +67,26 @@ export const Footer: React.FC<FooterProps> = ({ onNavigate }) => {
               CONNECT & COMMISSIONS
             </span>
             <div className="space-y-2">
-              {siteConfig.contact.email && (
+              {settings.contact.email && (
                 <a
-                  href={`mailto:${siteConfig.contact.email}`}
+                  href={`mailto:${settings.contact.email}`}
                   className="text-xs font-mono text-neutral-200 hover:text-white hover:underline block py-1"
                 >
-                  {siteConfig.contact.email}
+                  {settings.contact.email}
                 </a>
               )}
               <a
-                href={`https://wa.me/${siteConfig.contact.whatsappNumber.replace(/[^0-9]/g, '')}`}
+                href={`https://wa.me/${settings.contact.whatsappNumber.replace(/[^0-9]/g, '')}`}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="text-xs text-neutral-400 hover:text-white font-mono block transition-colors py-1"
               >
-                WhatsApp / Call: <span className="text-white">{siteConfig.contact.phone || siteConfig.contact.whatsappNumber}</span>
+                WhatsApp / Call: <span className="text-white">{settings.contact.phone || settings.contact.whatsappNumber}</span>
               </a>
             </div>
 
             <div className="pt-2 flex flex-wrap gap-4">
-              {siteConfig.socials.map(social => (
+              {settings.socials.map(social => (
                 <a
                   key={social.platform}
                   href={social.url}
@@ -116,7 +116,7 @@ export const Footer: React.FC<FooterProps> = ({ onNavigate }) => {
         <div className="pt-6 border-t border-neutral-950 flex flex-col md:flex-row items-center justify-between gap-6 text-xs font-mono text-neutral-500">
           {/* Copyright notice */}
           <div className="text-center md:text-left text-[11px] text-neutral-500 order-2 md:order-1">
-            <span>© {siteConfig.copyrightYear} {siteConfig.brandName}. ALL RIGHTS RESERVED.</span>
+            <span>© {settings.copyrightYear} {settings.brandName}. ALL RIGHTS RESERVED.</span>
           </div>
 
           {/* Admin Entry & Back to Top Utility Controls */}
