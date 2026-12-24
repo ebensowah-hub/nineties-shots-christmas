@@ -404,6 +404,24 @@ export async function recordBookingPayment(id: string, input: {
   return data;
 }
 
+export async function recordBookingRefund(id: string, input: {
+  amount: number;
+  eventDate: string;
+  paymentMethod: string;
+  reference?: string;
+  notes?: string;
+  idempotencyKey?: string;
+}): Promise<FinancialEvent> {
+  const res = await fetch(`/api/admin/bookings/${encodeURIComponent(id)}/refunds`, {
+    method: 'POST',
+    headers: getAuthHeaders(),
+    body: JSON.stringify({ ...input, idempotencyKey: input.idempotencyKey || crypto.randomUUID() })
+  });
+  const data = await res.json().catch(() => ({ error: 'Failed to record refund' }));
+  if (!res.ok) throw new Error(data.message || data.error || 'Failed to record refund');
+  return data;
+}
+
 export async function deleteAdminBooking(id: string): Promise<void> {
   const res = await fetch(`/api/admin/bookings/${id}`, {
     method: 'DELETE',
