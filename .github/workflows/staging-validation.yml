@@ -5,10 +5,12 @@ on:
     branches:
       - feat/inquiry-notifications-incident-alerts
       - fix/strict-admin-session-expiry
+      - integrate/financial-ledger-on-current-staging
   pull_request:
     branches:
       - main
       - master
+      - feat/inquiry-notifications-incident-alerts
     paths:
       - "src/**"
       - "scripts/**"
