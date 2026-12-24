@@ -77,6 +77,13 @@ const EXPENSE_CATEGORIES: ExpenseCategory[] = [
   'Other'
 ];
 
+const csvTextCell = (value: unknown): string => {
+  const text = String(value ?? '');
+  // Prefix spreadsheet formula-leading text so exported user content stays inert.
+  const safe = /^[\\s\\u0000-\\u001f]*[=+@-]/.test(text) ? `'${text}` : text;
+  return `"${safe.replace(/"/g, '""')}"`;
+};
+
 const PAYMENT_METHODS: PaymentMethod[] = [
   'Mobile Money',
   'Bank Transfer',
@@ -350,15 +357,15 @@ export const AdminFinance: React.FC<AdminFinanceProps> = ({ bookings, onRefreshA
     if (filteredExpenses.length === 0) return;
     const headers = ['ID', 'Date', 'Category', 'Description', 'Adjusted Amount (GHS)', 'Adjustment Count', 'Payment Method', 'Receipt Ref', 'Notes'];
     const rows = filteredExpenses.map(e => [
-      e.id,
-      e.date,
-      `"${e.category}"`,
-      `"${e.description.replace(/"/g, '""')}"`,
+      csvTextCell(e.id),
+      csvTextCell(e.date),
+      csvTextCell(e.category),
+      csvTextCell(e.description),
       Number(e.adjustedAmount ?? e.amount).toFixed(2),
       String(e.adjustmentCount || 0),
-      `"${e.paymentMethod}"`,
-      `"${e.receiptRef || ''}"`,
-      `"${(e.notes || '').replace(/"/g, '""')}"`
+      csvTextCell(e.paymentMethod),
+      csvTextCell(e.receiptRef || ''),
+      csvTextCell(e.notes || '')
     ]);
 
     const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
@@ -376,16 +383,16 @@ export const AdminFinance: React.FC<AdminFinanceProps> = ({ bookings, onRefreshA
     if (filteredTransactions.length === 0) return;
     const headers = ['Transaction ID', 'Date', 'Type', 'Title', 'Client/Payee', 'Category/Service', 'Amount (GHS)', 'Status', 'Payment Method', 'Notes'];
     const rows = filteredTransactions.map(t => [
-      t.id,
-      t.date,
-      `"${t.typeLabel}"`,
-      `"${t.title.replace(/"/g, '""')}"`,
-      `"${t.clientOrPayee.replace(/"/g, '""')}"`,
-      `"${t.serviceOrCategory.replace(/"/g, '""')}"`,
+      csvTextCell(t.id),
+      csvTextCell(t.date),
+      csvTextCell(t.typeLabel),
+      csvTextCell(t.title),
+      csvTextCell(t.clientOrPayee),
+      csvTextCell(t.serviceOrCategory),
       t.amount.toFixed(2),
-      `"${t.status}"`,
-      `"${t.paymentMethod}"`,
-      `"${(t.notes || '').replace(/"/g, '""')}"`
+      csvTextCell(t.status),
+      csvTextCell(t.paymentMethod),
+      csvTextCell(t.notes || '')
     ]);
 
     const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
