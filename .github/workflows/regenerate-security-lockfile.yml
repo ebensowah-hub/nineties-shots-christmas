@@ -1,26 +1,28 @@
 name: Regenerate security-patched npm lockfile
 
 on:
-  push:
+  pull_request:
     branches:
-      - fix/es-toolkit-security-lockfile
+      - feat/inquiry-notifications-incident-alerts
     paths:
       - package.json
 
 permissions:
   contents: write
+  pull-requests: read
 
 concurrency:
-  group: security-lockfile-${{ github.ref }}
+  group: security-lockfile-${{ github.event.pull_request.head.ref }}
   cancel-in-progress: false
 
 jobs:
   lockfile:
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.ref }}
+          ref: ${{ github.event.pull_request.head.ref }}
           persist-credentials: true
       - uses: actions/setup-node@v4
         with:
