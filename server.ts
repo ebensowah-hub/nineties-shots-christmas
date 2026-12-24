@@ -108,13 +108,9 @@ async function startServer() {
     PORT = isBehindNginxProxy ? 3000 : 8080;
   }
 
-  // Initialize persistence (Firestore with resilient fallback)
-  try {
-    await db.init();
-  } catch (err: any) {
-    console.error('[NINETIES SHOTS] [STARTUP FAILURE] Database initialization failed:', err.message);
-    if (process.env.NODE_ENV === 'production' || (process.env.NODE_ENV === 'test' && process.env.FORCE_PRODUCTION_STORAGE_GUARD_TEST === 'true')) throw err;
-  }
+  // Bind the HTTP server before potentially slow Firestore initialization.
+  // Render must be able to detect the service port while durable storage initializes.
+  let databaseReady = false;
 
   // Enforce an explicit allowlist for cross-origin frontend/API requests.
   app.use(createCorsMiddleware());
@@ -122,6 +118,21 @@ async function startServer() {
   // JSON payload parser
   app.use(express.json({ limit: '1mb' }));
   app.use(express.urlencoded({ extended: true, limit: '1mb' }));
+
+  // Keep data-dependent API routes unavailable until Firestore initialization and
+  // required seeding have completed. The health endpoint remains reachable so the
+  // host can observe readiness without blocking the process from binding its port.
+  app.use('/api', (req, res, next) => {
+    if (req.path === '/health' || databaseReady) {
+      next();
+      return;
+    }
+    res.status(503).json({
+      status: 'initializing',
+      error: 'STORAGE_INITIALIZING',
+      message: 'Durable storage is initializing. Please retry shortly.'
+    });
+  });
 
   // Static uploads directory for portfolio images
   const uploadsDir = path.join(process.cwd(), 'uploads');
@@ -1416,10 +1427,25 @@ async function startServer() {
     sendStorageAwareError(res, err, 'Internal server error');
   });
 
-  const server = app.listen(PORT, '0.0.0.0', async () => {
+  const server = app.listen(PORT, '0.0.0.0', () => {
+    console.log(`[NINETIES SHOTS] HTTP listener bound on 0.0.0.0:${PORT}`);
+    console.log('[NINETIES SHOTS] Durable storage initialization is running after port binding.');
+  });
+
+  // Initialize persistence only after the listener is bound. This prevents slow
+  // Firestore reads/seeding from leaving Render with no detectable open port.
+  void db.init().then(async () => {
+    databaseReady = true;
     const dbHealthy = await db.isHealthy();
-    console.log(`[NINETIES SHOTS] Server running on http://0.0.0.0:${PORT}`);
     console.log(`[NINETIES SHOTS] Subsystem status: Environment=${process.env.NODE_ENV || 'development'}, Database=${dbHealthy ? 'OK' : 'DEGRADED'}`);
+    console.log('[NINETIES SHOTS] Durable storage initialization completed.');
+  }).catch((err: any) => {
+    console.error('[NINETIES SHOTS] [STARTUP FAILURE] Database initialization failed:', err?.message || err);
+    // Preserve fail-closed production behavior: never serve data-dependent APIs
+    // when durable storage has failed to initialize.
+    if (process.env.NODE_ENV === 'production' || (process.env.NODE_ENV === 'test' && process.env.FORCE_PRODUCTION_STORAGE_GUARD_TEST === 'true')) {
+      process.exit(1);
+    }
   });
 
   server.on('error', (err: any) => {
