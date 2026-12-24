@@ -165,15 +165,19 @@ export const AdminBookings: React.FC<AdminBookingsProps> = ({
     const paymentMethod = window.prompt('Payment method (' + methods.join(', ') + '):', 'Mobile Money');
     if (!paymentMethod || !methods.includes(paymentMethod)) { window.alert('Choose one of the supported payment methods.'); return; }
     const reference = window.prompt('Reference (optional):') || '';
+    let component: 'deposit' | 'additional_payment' | 'final_payment' | undefined;
+    if (kind === 'payment') {
+      const selectedComponent = window.prompt('Payment component (deposit, additional_payment, final_payment):', 'deposit');
+      if (!selectedComponent || !['deposit', 'additional_payment', 'final_payment'].includes(selectedComponent)) return;
+      component = selectedComponent as 'deposit' | 'additional_payment' | 'final_payment';
+    }
     const keyName = selectedBooking.id + ':' + kind;
     const idempotencyKey = pendingLedgerKeys.current[keyName] || (pendingLedgerKeys.current[keyName] = crypto.randomUUID());
     try {
       setActionLoading(true);
       const input = { amount, eventDate: new Date().toISOString().slice(0, 10), paymentMethod, reference, notes: kind === 'refund' ? 'Refund recorded from booking editor' : 'Payment recorded from booking editor', idempotencyKey };
       if (kind === 'payment') {
-        const component = window.prompt('Payment component (deposit, additional_payment, final_payment):', 'deposit');
-        if (!component || !['deposit', 'additional_payment', 'final_payment'].includes(component)) return;
-        await recordBookingPayment(selectedBooking.id, { ...input, component: component as 'deposit' | 'additional_payment' | 'final_payment' });
+        await recordBookingPayment(selectedBooking.id, { ...input, component: component! });
       } else { await recordBookingRefund(selectedBooking.id, input); }
       delete pendingLedgerKeys.current[keyName];
       await onRefreshAll?.();
