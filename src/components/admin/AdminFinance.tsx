@@ -14,8 +14,7 @@ import {
   getFinancialTransactions,
   getAdminExpenses,
   createAdminExpense,
-  updateAdminExpense,
-  deleteAdminExpense
+  createAdminExpenseAdjustment
 } from '../../lib/api';
 import {
   ResponsiveContainer,
@@ -110,6 +109,15 @@ export const AdminFinance: React.FC<AdminFinanceProps> = ({ bookings, onRefreshA
   const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
   const [deletingExpenseId, setDeletingExpenseId] = useState<string | null>(null);
 
+  // Append-only expense correction workflow
+  const [adjustingExpense, setAdjustingExpense] = useState<Expense | null>(null);
+  const [adjustmentAmount, setAdjustmentAmount] = useState<string>('');
+  const [adjustmentDate, setAdjustmentDate] = useState<string>(new Date().toISOString().split('T')[0]);
+  const [adjustmentReason, setAdjustmentReason] = useState<string>('');
+  const [adjustmentMethod, setAdjustmentMethod] = useState<PaymentMethod>('Mobile Money');
+  const [adjustmentReference, setAdjustmentReference] = useState<string>('');
+  const [adjustmentKey, setAdjustmentKey] = useState<string>('');
+
   // Expense Form Fields
   const [formDate, setFormDate] = useState<string>(new Date().toISOString().split('T')[0]);
   const [formCategory, setFormCategory] = useState<ExpenseCategory>('Equipment');
@@ -180,17 +188,45 @@ export const AdminFinance: React.FC<AdminFinanceProps> = ({ bookings, onRefreshA
     setIsExpenseModalOpen(true);
   };
 
-  // Open Edit Expense Modal
+  // Corrections are appended as signed events; the original expense is never edited.
   const handleOpenEditExpense = (expense: Expense) => {
-    setEditingExpense(expense);
-    setFormDate(expense.date);
-    setFormCategory(expense.category);
-    setFormAmount(String(expense.amount));
-    setFormDescription(expense.description);
-    setFormPaymentMethod(expense.paymentMethod);
-    setFormReceiptRef(expense.receiptRef || '');
-    setFormNotes(expense.notes || '');
-    setIsExpenseModalOpen(true);
+    setAdjustingExpense(expense);
+    setAdjustmentAmount('');
+    setAdjustmentDate(new Date().toISOString().split('T')[0]);
+    setAdjustmentReason('');
+    setAdjustmentMethod('Mobile Money');
+    setAdjustmentReference('');
+    setAdjustmentKey(crypto.randomUUID());
+  };
+
+  const handleSaveExpenseAdjustment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const amount = Number(adjustmentAmount);
+    if (!adjustingExpense || !Number.isFinite(amount) || amount === 0 || !adjustmentReason.trim()) {
+      setActionError('Enter a non-zero signed correction and a reason.');
+      return;
+    }
+    try {
+      setFormSubmitting(true);
+      setActionError(null);
+      await createAdminExpenseAdjustment(adjustingExpense.id, {
+        amount,
+        date: adjustmentDate,
+        reason: adjustmentReason.trim(),
+        paymentMethod: adjustmentMethod,
+        reference: adjustmentReference.trim() || undefined,
+        idempotencyKey: adjustmentKey
+      });
+      setAdjustingExpense(null);
+      setActionSuccess('Expense correction recorded. Original expense history remains unchanged.');
+      await loadFinanceData(false);
+      if (onRefreshAll) onRefreshAll();
+      setTimeout(() => setActionSuccess(null), 4000);
+    } catch (err: any) {
+      setActionError(err.message || 'Failed to record expense correction. Retry using the same open form.');
+    } finally {
+      setFormSubmitting(false);
+    }
   };
 
   // Submit Expense Form
@@ -962,23 +998,16 @@ export const AdminFinance: React.FC<AdminFinanceProps> = ({ bookings, onRefreshA
                           {expense.notes || '—'}
                         </td>
                         <td className="p-4 text-right text-rose-400 font-bold whitespace-nowrap font-mono">
-                          -GH₵{expense.amount.toFixed(2)}
+                          -GH₵{Number(expense.adjustedAmount ?? expense.amount).toFixed(2)}
                         </td>
                         <td className="p-4 text-center whitespace-nowrap">
                           <div className="flex items-center justify-center gap-2">
                             <button
                               onClick={() => handleOpenEditExpense(expense)}
-                              className="p-1.5 text-neutral-400 hover:text-white hover:bg-neutral-800 transition-colors"
-                              title="Edit Expense"
+                              className="px-2 py-1 text-amber-300 hover:text-white border border-neutral-800 hover:border-amber-500 transition-colors"
+                              title="Record an append-only correction"
                             >
-                              <Edit2 className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              onClick={() => setDeletingExpenseId(expense.id)}
-                              className="p-1.5 text-neutral-400 hover:text-rose-400 hover:bg-rose-950/40 transition-colors"
-                              title="Delete Expense"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
+                              Correct
                             </button>
                           </div>
                         </td>
@@ -999,7 +1028,7 @@ export const AdminFinance: React.FC<AdminFinanceProps> = ({ bookings, onRefreshA
             <div className="p-4 bg-black border-t border-neutral-900 flex items-center justify-between font-mono text-xs text-neutral-400">
               <span>Showing {filteredExpenses.length} expense records</span>
               <span className="font-bold text-rose-400">
-                Filtered Total: -GH₵{filteredExpenses.reduce((sum, e) => sum + e.amount, 0).toFixed(2)}
+                Filtered Total: -GH₵{filteredExpenses.reduce((sum, e) => sum + Number(e.adjustedAmount ?? e.amount), 0).toFixed(2)}
               </span>
             </div>
           </div>
@@ -1333,6 +1362,52 @@ export const AdminFinance: React.FC<AdminFinanceProps> = ({ bookings, onRefreshA
                   {formSubmitting ? 'Deleting...' : 'Confirm Delete'}
                 </button>
               </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* MODAL: APPEND-ONLY EXPENSE CORRECTION */}
+      <AnimatePresence>
+        {adjustingExpense && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.95 }}
+              className="bg-[#0f0f0f] border border-neutral-800 p-6 max-w-lg w-full font-mono text-xs space-y-4 shadow-2xl"
+            >
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="text-white font-bold uppercase">Correct expense record</h3>
+                  <p className="text-neutral-500 mt-1">{adjustingExpense.description} · Original GH₵{adjustingExpense.amount.toFixed(2)}</p>
+                </div>
+                <button type="button" onClick={() => setAdjustingExpense(null)} className="text-neutral-500 hover:text-white"><X className="w-4 h-4" /></button>
+              </div>
+              <p className="text-neutral-400">The original entry is preserved. Enter a signed correction: negative reduces the expense; positive increases it.</p>
+              <form onSubmit={handleSaveExpenseAdjustment} className="space-y-3">
+                <label className="block text-neutral-400">Correction amount (GH₵)
+                  <input required type="number" step="0.01" value={adjustmentAmount} onChange={e => setAdjustmentAmount(e.target.value)} placeholder="-5.50 or 5.50" className="mt-1 w-full px-3 py-2 bg-black border border-neutral-800 text-white" />
+                </label>
+                <label className="block text-neutral-400">Correction date
+                  <input required type="date" value={adjustmentDate} onChange={e => setAdjustmentDate(e.target.value)} className="mt-1 w-full px-3 py-2 bg-black border border-neutral-800 text-white" />
+                </label>
+                <label className="block text-neutral-400">Reason
+                  <textarea required maxLength={500} value={adjustmentReason} onChange={e => setAdjustmentReason(e.target.value)} className="mt-1 w-full px-3 py-2 bg-black border border-neutral-800 text-white" rows={3} placeholder="Explain the correction..." />
+                </label>
+                <label className="block text-neutral-400">Payment method
+                  <select value={adjustmentMethod} onChange={e => setAdjustmentMethod(e.target.value as PaymentMethod)} className="mt-1 w-full px-3 py-2 bg-black border border-neutral-800 text-white">
+                    {PAYMENT_METHODS.map(method => <option key={method} value={method}>{method}</option>)}
+                  </select>
+                </label>
+                <label className="block text-neutral-400">Reference (optional)
+                  <input value={adjustmentReference} onChange={e => setAdjustmentReference(e.target.value)} className="mt-1 w-full px-3 py-2 bg-black border border-neutral-800 text-white" />
+                </label>
+                <div className="flex justify-end gap-3 border-t border-neutral-900 pt-4">
+                  <button type="button" onClick={() => setAdjustingExpense(null)} className="px-4 py-2 text-neutral-400">Cancel</button>
+                  <button type="submit" disabled={formSubmitting} className="px-4 py-2 bg-amber-500 text-black font-bold disabled:opacity-50">{formSubmitting ? 'Recording...' : 'Record correction'}</button>
+                </div>
+              </form>
             </motion.div>
           </div>
         )}
