@@ -393,6 +393,7 @@ export interface FinancialEvent {
   notes?: string;
   actor: string;
   idempotencyKey: string;
+  requestFingerprint?: string;
   relatedEventId?: string;
   legacyDateUnknown?: boolean;
 }
