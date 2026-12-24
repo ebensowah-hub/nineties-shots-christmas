@@ -380,15 +380,34 @@ export class Database {
   }
 
   private saveLocalStore(): void {
+    const filePath = this.getDbFilePath();
+    const dir = path.dirname(filePath);
+    const temporaryPath = path.join(
+      dir,
+      '.' + path.basename(filePath) + '.' + process.pid + '.' + crypto.randomBytes(6).toString('hex') + '.tmp'
+    );
+
     try {
-      const filePath = this.getDbFilePath();
-      const dir = path.dirname(filePath);
       if (!fs.existsSync(dir)) {
         fs.mkdirSync(dir, { recursive: true });
       }
-      fs.writeFileSync(filePath, JSON.stringify(this.localStore, null, 2), 'utf-8');
+
+      // Write to a sibling temporary file and atomically rename it so a crash or
+      // disk-full condition cannot leave a truncated JSON database behind.
+      const serialized = JSON.stringify(this.localStore, null, 2);
+      fs.writeFileSync(temporaryPath, serialized, { encoding: 'utf-8', flag: 'wx' });
+      fs.renameSync(temporaryPath, filePath);
     } catch (e: any) {
-      console.warn('[DB] Failed to save local store:', e.message);
+      try {
+        if (fs.existsSync(temporaryPath)) fs.unlinkSync(temporaryPath);
+      } catch (cleanupError: any) {
+        console.error('[DB] Failed to remove incomplete local-store temp file:', cleanupError?.message || cleanupError);
+      }
+
+      console.error('[DB] Local-store persistence failed; refusing to report the write as successful:', e?.message || e);
+      const unavailable: any = new Error('Local durable storage write failed; the database operation was not committed.');
+      unavailable.code = 'STORAGE_UNAVAILABLE';
+      throw unavailable;
     }
   }
 
