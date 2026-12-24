@@ -533,13 +533,13 @@ export class Database {
             realBatch = null;
           }
         }
-        const operations: Array<() => void> = [];
+        const operations: Array<() => Promise<unknown> | unknown> = [];
 
         return {
           set: (docRef: any, data: any) => {
             operations.push(() => {
               if (docRef && typeof docRef.set === 'function') {
-                docRef.set(data);
+                return docRef.set(data);
               }
             });
             if (realBatch && docRef?.__realDocRef) {
@@ -553,7 +553,7 @@ export class Database {
           update: (docRef: any, data: any) => {
             operations.push(() => {
               if (docRef && typeof docRef.update === 'function') {
-                docRef.update(data);
+                return docRef.update(data);
               }
             });
             if (realBatch && docRef?.__realDocRef) {
@@ -567,7 +567,7 @@ export class Database {
           delete: (docRef: any) => {
             operations.push(() => {
               if (docRef && typeof docRef.delete === 'function') {
-                docRef.delete();
+                return docRef.delete();
               }
             });
             if (realBatch && docRef?.__realDocRef) {
@@ -597,7 +597,7 @@ export class Database {
             }
             // Local-only batch writes are permitted only outside production.
             if (!isProduction) {
-              for (const op of operations) op();
+              for (const op of operations) await op();
             }
           }
         };
