@@ -14,6 +14,8 @@ import {
   getFinancialTransactions,
   getAdminExpenses,
   createAdminExpense,
+  updateAdminExpense,
+  deleteAdminExpense,
   createAdminExpenseAdjustment
 } from '../../lib/api';
 import {
