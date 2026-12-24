@@ -33,7 +33,8 @@ import {
   FinanceOverviewStats,
   FinancialTransaction,
   FinanceAnalyticsData,
-  FinancialEvent
+  FinancialEvent,
+  ExpenseAdjustment
 } from '../types';
 import { portfolioItems as defaultPortfolioItems, heroImage as defaultHero, photographerPortrait as defaultPortrait } from '../data/portfolioData';
 import { servicesData as defaultServices } from '../data/servicesData';
