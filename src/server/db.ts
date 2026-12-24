@@ -2290,8 +2290,9 @@ export class Database {
       (editableUpdates as any)[field] !== (booking as any)[field]
     );
     if (changesFinancialFields) {
-      const ledgerEvents = await db.collection('financialEvents')
-        .where('bookingId', '==', id).limit(1).get();
+      const ledgerEvents = this.firestore && this.firestoreAvailable
+        ? await this.firestore.collection('financialEvents').where('bookingId', '==', id).limit(1).get()
+        : { empty: !((this.localStore as any).financialEvents || []).some((event: any) => event.bookingId === id) };
       if (!ledgerEvents.empty) {
         const error: any = new Error('Financial fields are locked after ledger initialization. Record payments and refunds through the append-only ledger.');
         error.code = 'FINANCIAL_RECORD_LOCKED';
