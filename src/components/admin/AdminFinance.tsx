@@ -80,7 +80,7 @@ const EXPENSE_CATEGORIES: ExpenseCategory[] = [
 const csvTextCell = (value: unknown): string => {
   const text = String(value ?? '');
   // Prefix spreadsheet formula-leading text so exported user content stays inert.
-  const safe = /^[\\s\\u0000-\\u001f]*[=+@-]/.test(text) ? `'${text}` : text;
+  const safe = /^[\s\u0000-\u001f]*[=+@-]/.test(text) ? `'${text}` : text;
   return `"${safe.replace(/"/g, '""')}"`;
 };
 
