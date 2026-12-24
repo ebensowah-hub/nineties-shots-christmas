@@ -382,6 +382,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({ user, onLogout, onView
                   onDeleteBooking={handleDeleteBooking}
                   isCreatingNew={isCreatingNewBooking}
                   onCloseCreateNew={() => setIsCreatingNewBooking(false)}
+                  onRefreshAll={loadAllData}
                 />
               )}
 
