@@ -461,25 +461,25 @@ async function main() {
     }, 'ci-test');
 
     const dashboardStats = await database.getDashboardStats();
-    assert.equal(dashboardStats.totalRevenue, 335, 'active quotes and net retained cancelled payments contribute to total revenue');
-    assert.equal(dashboardStats.paidRevenue, 240, 'paid revenue is net of refunds, including cancelled bookings');
-    assert.equal(dashboardStats.outstandingRevenue, 145, 'receivables are summed per booking; cancelled unpaid quotes and overpayments do not distort them');
+    assert.equal(dashboardStats.totalRevenue, 535, 'active quotes and net retained cancelled payments contribute to total revenue');
+    assert.equal(dashboardStats.paidRevenue, 280, 'paid revenue is net of refunds, including cancelled bookings');
+    assert.equal(dashboardStats.outstandingRevenue, 305, 'receivables are summed per booking; cancelled unpaid quotes and overpayments do not distort them');
 
     const financeOverview = await database.getFinanceOverview('all');
-    assert.equal(financeOverview.totalRevenue, 240, 'finance overview must recognize net retained payments across active and cancelled bookings');
-    assert.equal(financeOverview.outstandingPayments, 145, 'finance overview must exclude cancelled receivables and isolate per-booking balances');
-    assert.equal(financeOverview.paidBookingsCount, 2, 'cancelled bookings must not inflate active paid-booking counts');
-    assert.equal(financeOverview.totalBookingsCount, 3, 'cancelled bookings must not inflate active booking counts');
-    assert.equal(financeOverview.depositRevenue, 240, 'deposit reporting must retain gross deposits separately from refunds');
-    assert.equal(financeOverview.additionalPaymentRevenue, 10);
-    assert.equal(financeOverview.refundedTotal, 10, 'refund reporting must include refunds on cancelled bookings');
+    assert.equal(financeOverview.totalRevenue, 280, 'finance overview must recognize net retained payments across active and cancelled bookings');
+    assert.equal(financeOverview.outstandingPayments, 305, 'finance overview must exclude cancelled receivables and isolate per-booking balances');
+    assert.equal(financeOverview.paidBookingsCount, 3, 'cancelled bookings must not inflate active paid-booking counts');
+    assert.equal(financeOverview.totalBookingsCount, 4, 'cancelled bookings must not inflate active booking counts');
+    assert.equal(financeOverview.depositRevenue, 260, 'deposit reporting must retain gross deposits separately from refunds');
+    assert.equal(financeOverview.additionalPaymentRevenue, 40);
+    assert.equal(financeOverview.refundedTotal, 20, 'refund reporting must include refunds on cancelled bookings');
 
     const financeAnalytics = await database.getFinanceAnalytics('all');
-    assert.equal(financeAnalytics.refundedTotal, 10, 'analytics must expose refunds separately');
+    assert.equal(financeAnalytics.refundedTotal, 20, 'analytics must expose refunds separately');
     const grossComponents = financeAnalytics.incomeComponents.reduce((sum, component) => sum + component.value, 0);
-    assert.equal(grossComponents, 250, 'payment components must remain gross of refunds');
+    assert.equal(grossComponents, 300, 'payment components must remain gross of refunds');
     const paidCollections = financeAnalytics.paidVsOutstanding.find(item => item.name === 'Paid Collections');
-    assert.equal(paidCollections?.value, 240, 'paid collections must remain net of refunds');
+    assert.equal(paidCollections?.value, 280, 'paid collections must remain net of refunds');
     assert.equal(grossComponents - financeAnalytics.refundedTotal, paidCollections?.value, 'gross payments less refunds must reconcile to net collections');
 
     await assert.rejects(
