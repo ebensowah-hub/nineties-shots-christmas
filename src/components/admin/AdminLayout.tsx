@@ -122,6 +122,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({ user, onLogout, onView
       setStats(dashboardData.stats);
       setInquiries(inquiriesData.inquiries || []);
       setBookings(bookingsData.bookings || []);
+      setSelectedBooking(previous => previous ? (bookingsData.bookings || []).find(booking => booking.id === previous.id) || previous : null);
       setClients(clientsData.clients || []);
       setPortfolio(portfolioData.portfolio || []);
       setServices(servicesData.services || []);
