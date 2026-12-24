@@ -231,6 +231,48 @@ async function main() {
     assert.equal(booking.totalPaid, 35);
     assert.equal(booking.paymentStatus, 'Partially Paid');
 
+    // Append-only payment events must commit with booking/client projections,
+    // preserve legacy opening balances, and reject changed-payload key reuse.
+    const paymentBooking = await database.createBooking({
+      clientName: 'Ledger Payment Client',
+      clientEmail: 'ledger-payment@example.invalid',
+      clientPhone: '+233200000111',
+      serviceTitle: 'Ledger payment test',
+      date: '2026-12-24',
+      quoteAmount: 200,
+      depositAmount: 20,
+      bookingStatus: 'Confirmed'
+    }, 'ci-test');
+    const paymentInput = {
+      amount: 30,
+      component: 'additional_payment' as const,
+      eventDate: '2026-12-24',
+      paymentMethod: 'Mobile Money',
+      reference: 'TEST-REF-001',
+      notes: 'Emulator-only ledger test',
+      idempotencyKey: 'payment-test-key-001'
+    };
+    const recordedPayment = await database.recordBookingPayment(paymentBooking.id, paymentInput, 'ci-test');
+    assert.equal(recordedPayment.eventType, 'payment');
+    assert.equal(recordedPayment.amount, 30);
+    assert.ok(recordedPayment.requestFingerprint, 'payment event must persist its request fingerprint');
+    const paymentRetry = await database.recordBookingPayment(paymentBooking.id, paymentInput, 'ci-test');
+    assert.equal(paymentRetry.id, recordedPayment.id, 'idempotent payment retry must return the original event');
+    await assert.rejects(
+      () => database.recordBookingPayment(paymentBooking.id, { ...paymentInput, amount: 31 }, 'ci-test'),
+      (error: any) => error?.code === 'IDEMPOTENCY_CONFLICT',
+      'same idempotency key with changed amount must be rejected'
+    );
+    const paymentBookingAfter = await database.getBookingById(paymentBooking.id);
+    assert.equal(paymentBookingAfter?.additionalPayment, 30);
+    assert.equal(paymentBookingAfter?.totalPaid, 50);
+    const ledgerClientAfter = await database.getClients('ledger-payment@example.invalid');
+    assert.equal(ledgerClientAfter[0].totalRevenue, 50);
+    const ledgerEvents = await (database as any).firestore.collection('financialEvents')
+      .where('bookingId', '==', paymentBooking.id).get();
+    assert.equal(ledgerEvents.docs.length, 2, 'legacy deposit opening balance plus one payment event must be present');
+    assert.ok(ledgerEvents.docs.some((doc: any) => doc.data().eventType === 'opening_balance' && doc.data().amount === 20));
+
     const clientsAfterCreate = await database.getClients('finance-test@example.invalid');
     assert.equal(clientsAfterCreate.length, 1);
     assert.equal(clientsAfterCreate[0].bookingsCount, 1);
