@@ -246,7 +246,7 @@ async function main() {
     const paymentInput = {
       amount: 30,
       component: 'additional_payment' as const,
-      eventDate: '2026-12-24',
+      eventDate: '2026-12-22',
       paymentMethod: 'Mobile Money',
       reference: 'TEST-REF-001',
       notes: 'Emulator-only ledger test',
@@ -277,7 +277,7 @@ async function main() {
     // and atomically update booking and client revenue projections.
     const refundInput = {
       amount: 10,
-      eventDate: '2026-12-24',
+      eventDate: '2026-12-23',
       paymentMethod: 'Mobile Money',
       reference: 'TEST-REFUND-001',
       notes: 'Emulator-only refund test',
@@ -308,6 +308,14 @@ async function main() {
     const ledgerEventsAfterRefund = await (database as any).firestore.collection('financialEvents')
       .where('bookingId', '==', paymentBooking.id).get();
     assert.equal(ledgerEventsAfterRefund.docs.length, 3, 'refund must append one event without duplicating prior entries');
+    const paymentHistory = await database.getFinancialTransactions({ search: 'Ledger payment test' });
+    const datedPayment = paymentHistory.find((item: any) => item.id === recordedPayment.id);
+    const datedRefund = paymentHistory.find((item: any) => item.id === recordedRefund.id);
+    assert.equal(datedPayment?.date, '2026-12-22', 'transaction history must use the immutable payment event date');
+    assert.equal(datedRefund?.date, '2026-12-23', 'transaction history must use the immutable refund event date');
+    assert.equal(paymentHistory.filter((item: any) => item.bookingId === paymentBooking.id && item.type !== 'booking_full').length, 3,
+      'ledger-backed bookings must not duplicate payment/refund rows from booking summary projections');
+
 
     const clientsAfterCreate = await database.getClients('finance-test@example.invalid');
     assert.equal(clientsAfterCreate.length, 1);
