@@ -2038,6 +2038,113 @@ export class Database {
     });
   }
 
+  public async recordBookingRefund(
+    bookingId: string,
+    input: { amount: number; eventDate: string; paymentMethod: string; reference?: string; notes?: string; idempotencyKey: string },
+    adminUsername: string
+  ): Promise<FinancialEvent> {
+    const amount = roundNonNegativeMoney(input.amount, 'Refund amount');
+    const reference = String(input.reference || '').trim();
+    const notes = String(input.notes || '').trim();
+    const idempotencyKey = String(input.idempotencyKey || '').trim();
+    const allowedMethods = ['Mobile Money', 'Bank Transfer', 'Cash', 'Credit/Debit Card', 'Other'];
+    if (amount <= 0 || !isValidDateOnly(input.eventDate) || !allowedMethods.includes(input.paymentMethod) ||
+      idempotencyKey.length < 8 || idempotencyKey.length > 128 || reference.length > 120 || notes.length > 500) {
+      const error: any = new Error('A positive refund amount, valid refund date, payment method and idempotency key are required.');
+      error.code = 'INVALID_FINANCIAL_VALUE';
+      throw error;
+    }
+
+    const fingerprintPayload = { bookingId, amount, eventDate: input.eventDate, paymentMethod: input.paymentMethod, reference, notes };
+    const requestFingerprint = crypto.createHash('sha256').update(JSON.stringify(fingerprintPayload)).digest('hex');
+    const id = 'fe_' + crypto.createHash('sha256').update(bookingId + ':refund:' + idempotencyKey).digest('hex').slice(0, 40);
+    const now = new Date().toISOString();
+
+    return this.runProductionTransaction(async (transaction, firestore) => {
+      const eventRef = firestore.collection('financialEvents').doc(id);
+      const existingSnap = await transaction.get(eventRef);
+      if (existingSnap.exists) {
+        const existing = existingSnap.data() as FinancialEvent;
+        const sameLegacyPayload = existing.amount === amount && existing.eventDate === input.eventDate &&
+          existing.paymentMethod === input.paymentMethod && String(existing.reference || '') === reference &&
+          String(existing.notes || '') === notes;
+        if (existing.requestFingerprint !== requestFingerprint &&
+          !(existing.requestFingerprint === undefined && sameLegacyPayload)) {
+          const error: any = new Error('This idempotency key was already used with different refund details. No new refund was recorded.');
+          error.code = 'IDEMPOTENCY_CONFLICT';
+          throw error;
+        }
+        return existing;
+      }
+
+      const bookingRef = firestore.collection('bookings').doc(bookingId);
+      const bookingSnap = await transaction.get(bookingRef);
+      if (!bookingSnap.exists) {
+        const error: any = new Error('Booking not found.');
+        error.code = 'RECORD_NOT_FOUND';
+        throw error;
+      }
+      const booking = bookingSnap.data() as Booking;
+      const priorEvents = await transaction.get(
+        firestore.collection('financialEvents').where('bookingId', '==', bookingId).limit(1)
+      );
+      const legacyEvents = priorEvents.empty ? this.buildLegacyOpeningEvents(booking, now) : [];
+      const grossCollected = roundNonNegativeMoney(
+        Number(booking.depositAmount || 0) + Number(booking.additionalPayment || 0) + Number(booking.finalPayment || 0),
+        'Collected total'
+      );
+      const alreadyRefunded = roundNonNegativeMoney(booking.refundAmount || 0, 'Previously refunded total');
+      if (amount > grossCollected - alreadyRefunded + 0.000001) {
+        const error: any = new Error('Refund cannot exceed the remaining amount collected.');
+        error.code = 'INVALID_FINANCIAL_VALUE';
+        throw error;
+      }
+
+      const newRefundTotal = Math.round((alreadyRefunded + amount + Number.EPSILON) * 100) / 100;
+      const totalPaid = Math.max(0, Math.round((grossCollected - newRefundTotal + Number.EPSILON) * 100) / 100);
+      const quote = Number(booking.quoteAmount || 0);
+      const clientRef = booking.clientId ? firestore.collection('clients').doc(booking.clientId) : null;
+      const clientSnap = clientRef ? await transaction.get(clientRef) : null;
+      if (clientRef && !clientSnap?.exists) {
+        const error: any = new Error('Associated client record is missing; refund was not recorded.');
+        error.code = 'RECORD_NOT_FOUND';
+        throw error;
+      }
+
+      const event: FinancialEvent = {
+        id, bookingId, bookingReference: booking.bookingReference, clientId: booking.clientId,
+        clientName: booking.clientName, serviceTitle: booking.serviceTitle, eventType: 'refund',
+        amount, currency: 'GHS', eventDate: input.eventDate, recordedAt: now,
+        paymentMethod: input.paymentMethod as any, reference: reference || undefined,
+        notes: notes || undefined, actor: adminUsername, idempotencyKey, requestFingerprint
+      };
+      const audit = this.buildAuditLog(
+        'Refund Recorded', adminUsername, 'finance', id,
+        'Recorded GH₵' + amount.toFixed(2) + ' refund for ' + booking.bookingReference
+      );
+
+      for (const legacyEvent of legacyEvents) {
+        transaction.set(firestore.collection('financialEvents').doc(legacyEvent.id), sanitizeForFirestore(legacyEvent));
+      }
+      transaction.create(eventRef, sanitizeForFirestore(event));
+      transaction.update(bookingRef, {
+        refundAmount: newRefundTotal,
+        totalPaid,
+        flaggedOverpayment: quote > 0 && totalPaid > quote,
+        paymentStatus: derivePaymentStatus(quote, grossCollected, newRefundTotal, Number(booking.depositAmount || 0)),
+        updatedAt: now
+      });
+      if (clientRef && clientSnap) {
+        transaction.update(clientRef, {
+          totalRevenue: Math.max(0, Math.round((Number(clientSnap.data()?.totalRevenue || 0) - amount + Number.EPSILON) * 100) / 100),
+          updatedAt: now
+        });
+      }
+      transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+      return event;
+    });
+  }
+
   public async updateBooking(id: string, updates: Partial<Booking>, adminUsername: string): Promise<Booking | null> {
     const editableUpdates: Partial<Booking> = {};
     const editableFields: Array<keyof Booking> = [
