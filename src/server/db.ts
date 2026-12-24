@@ -352,7 +352,7 @@ export class Database {
     try {
       return await this.firestore.runTransaction(async (transaction) => operation(transaction, this.firestore!));
     } catch (err: any) {
-      if (['INVALID_FINANCIAL_VALUE', 'DUPLICATE_CONVERSION', 'RECORD_NOT_FOUND', 'FINANCIAL_RECORD_LOCKED', 'CLIENT_IDENTITY_CONFLICT', 'CLIENT_LINK_REVIEW_REQUIRED'].includes(err?.code)) {
+      if (['INVALID_FINANCIAL_VALUE', 'DUPLICATE_CONVERSION', 'RECORD_NOT_FOUND', 'FINANCIAL_RECORD_LOCKED', 'CLIENT_IDENTITY_CONFLICT', 'CLIENT_LINK_REVIEW_REQUIRED', 'IDEMPOTENCY_CONFLICT'].includes(err?.code)) {
         throw err;
       }
       console.error('[DB] Firestore transaction failure:', err?.code || 'UNKNOWN', err?.message || err);
