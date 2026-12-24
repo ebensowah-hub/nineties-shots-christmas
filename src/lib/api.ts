@@ -393,15 +393,24 @@ export async function recordBookingPayment(id: string, input: {
   paymentMethod: string;
   reference?: string;
   notes?: string;
-  idempotencyKey?: string;
+  idempotencyKey: string;
 }): Promise<FinancialEvent> {
   const res = await fetch(`/api/admin/bookings/${encodeURIComponent(id)}/payments`, {
     method: 'POST',
     headers: getAuthHeaders(),
-    body: JSON.stringify({ ...input, idempotencyKey: input.idempotencyKey || crypto.randomUUID() })
+    body: JSON.stringify(input)
   });
-  const data = await res.json().catch(() => ({ error: 'Failed to record payment' }));
+  let data: any;
+  try {
+    data = await res.json();
+  } catch {
+    if (res.ok) throw new Error('Payment response was unreadable; the operation may have committed. Retry with the same idempotency key.');
+    throw new Error('Failed to record payment; verify the result before retrying with the same idempotency key.');
+  }
   if (!res.ok) throw new Error(data.message || data.error || 'Failed to record payment');
+  if (!data || typeof data.id !== 'string') {
+    throw new Error('Payment response was invalid; the operation may have committed. Retry with the same idempotency key.');
+  }
   return data;
 }
 
@@ -411,15 +420,24 @@ export async function recordBookingRefund(id: string, input: {
   paymentMethod: string;
   reference?: string;
   notes?: string;
-  idempotencyKey?: string;
+  idempotencyKey: string;
 }): Promise<FinancialEvent> {
   const res = await fetch(`/api/admin/bookings/${encodeURIComponent(id)}/refunds`, {
     method: 'POST',
     headers: getAuthHeaders(),
-    body: JSON.stringify({ ...input, idempotencyKey: input.idempotencyKey || crypto.randomUUID() })
+    body: JSON.stringify(input)
   });
-  const data = await res.json().catch(() => ({ error: 'Failed to record refund' }));
+  let data: any;
+  try {
+    data = await res.json();
+  } catch {
+    if (res.ok) throw new Error('Refund response was unreadable; the operation may have committed. Retry with the same idempotency key.');
+    throw new Error('Failed to record refund; verify the result before retrying with the same idempotency key.');
+  }
   if (!res.ok) throw new Error(data.message || data.error || 'Failed to record refund');
+  if (!data || typeof data.id !== 'string') {
+    throw new Error('Refund response was invalid; the operation may have committed. Retry with the same idempotency key.');
+  }
   return data;
 }
 
@@ -807,22 +825,37 @@ export async function createAdminExpenseAdjustment(id: string, input: {
   paymentMethod: string;
   reference?: string;
   notes?: string;
-  idempotencyKey?: string;
+  idempotencyKey: string;
 }): Promise<ExpenseAdjustment> {
   const res = await fetch(`/api/admin/expenses/${encodeURIComponent(id)}/adjustments`, {
     method: 'POST',
     headers: getAuthHeaders(),
-    body: JSON.stringify({ ...input, idempotencyKey: input.idempotencyKey || crypto.randomUUID() })
+    body: JSON.stringify(input)
   });
-  const data = await res.json().catch(() => ({ error: 'Failed to record expense adjustment' }));
+  let data: any;
+  try {
+    data = await res.json();
+  } catch {
+    if (res.ok) throw new Error('Expense adjustment response was unreadable; the operation may have committed. Retry with the same idempotency key.');
+    throw new Error('Failed to record expense adjustment; verify the result before retrying with the same idempotency key.');
+  }
   if (!res.ok) throw new Error(data.message || data.error || 'Failed to record expense adjustment');
+  if (!data || typeof data.id !== 'string') {
+    throw new Error('Expense adjustment response was invalid; the operation may have committed. Retry with the same idempotency key.');
+  }
   return data;
 }
 
 export async function getAdminExpenseAdjustments(): Promise<ExpenseAdjustment[]> {
   const res = await fetch('/api/admin/expense-adjustments', { headers: getAuthHeaders() });
-  const data = await res.json().catch(() => []);
+  let data: any;
+  try {
+    data = await res.json();
+  } catch {
+    throw new Error('Failed to read expense adjustment history');
+  }
   if (!res.ok) throw new Error(data.message || data.error || 'Failed to load expense adjustments');
+  if (!Array.isArray(data)) throw new Error('Expense adjustment history response was invalid');
   return data;
 }
 
