@@ -798,6 +798,22 @@ async function startServer() {
     }
   });
 
+  app.post('/api/admin/bookings/:id/refunds', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const event = await db.recordBookingRefund(req.params.id, {
+        amount: req.body.amount,
+        eventDate: req.body.eventDate,
+        paymentMethod: req.body.paymentMethod,
+        reference: req.body.reference,
+        notes: req.body.notes,
+        idempotencyKey: req.body.idempotencyKey
+      }, req.adminUser!.username);
+      res.status(201).json(event);
+    } catch (err) {
+      sendOperationError(res, err, 'Failed to record refund');
+    }
+  });
+
   app.delete('/api/admin/bookings/:id', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
     try {
       const success = await db.deleteBooking(req.params.id, req.adminUser!.username);
