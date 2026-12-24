@@ -799,6 +799,32 @@ export async function updateAdminExpense(id: string, data: Partial<Expense>): Pr
   return res.json();
 }
 
+export async function createAdminExpenseAdjustment(id: string, input: {
+  amount: number;
+  date: string;
+  reason: string;
+  paymentMethod: string;
+  reference?: string;
+  notes?: string;
+  idempotencyKey?: string;
+}): Promise<ExpenseAdjustment> {
+  const res = await fetch(`/api/admin/expenses/${encodeURIComponent(id)}/adjustments`, {
+    method: 'POST',
+    headers: getAuthHeaders(),
+    body: JSON.stringify({ ...input, idempotencyKey: input.idempotencyKey || crypto.randomUUID() })
+  });
+  const data = await res.json().catch(() => ({ error: 'Failed to record expense adjustment' }));
+  if (!res.ok) throw new Error(data.message || data.error || 'Failed to record expense adjustment');
+  return data;
+}
+
+export async function getAdminExpenseAdjustments(): Promise<ExpenseAdjustment[]> {
+  const res = await fetch('/api/admin/expense-adjustments', { headers: getAuthHeaders() });
+  const data = await res.json().catch(() => []);
+  if (!res.ok) throw new Error(data.message || data.error || 'Failed to load expense adjustments');
+  return data;
+}
+
 export async function deleteAdminExpense(id: string): Promise<void> {
   const res = await fetch(`/api/admin/expenses/${id}`, {
     method: 'DELETE',
