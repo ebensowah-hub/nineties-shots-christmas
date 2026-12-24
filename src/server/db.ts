@@ -3501,13 +3501,34 @@ export class Database {
   // ==================== FINANCIAL CALCULATIONS & ANALYTICS ====================
   public async getFinanceOverview(timeRange: string = 'all', customStart?: string, customEnd?: string): Promise<FinanceOverviewStats> {
     const db = this.getDB();
-    const [bkSnaps, expSnaps] = await Promise.all([
+    const [bkSnaps, expSnaps, adjustmentSnaps] = await Promise.all([
       db.collection('bookings').get(),
-      db.collection('expenses').get()
+      db.collection('expenses').get(),
+      db.collection('expenseAdjustments').get()
     ]);
 
     const allBookings = bkSnaps.docs.map(d => d.data() as Booking);
-    const allExpenses = expSnaps.docs.map(d => d.data() as Expense);
+    const baseExpenses = expSnaps.docs.map(d => d.data() as Expense);
+    const expensesById = new Map(baseExpenses.map(expense => [expense.id, expense]));
+    const allAdjustments = adjustmentSnaps.docs.map(d => d.data() as ExpenseAdjustment);
+    // Apply signed corrections on the date they were recorded, without mutating
+    // the immutable source expense. Shared by every chart and aggregate below.
+    const allExpenses = [
+      ...baseExpenses,
+      ...allAdjustments.map(adjustment => {
+        const original = expensesById.get(adjustment.expenseId);
+        return {
+          id: 'adjustment_' + adjustment.id,
+          date: adjustment.date,
+          category: original?.category || 'Other',
+          amount: Number(adjustment.amount || 0),
+          description: 'Expense adjustment: ' + adjustment.reason,
+          paymentMethod: adjustment.paymentMethod,
+          createdAt: adjustment.recordedAt,
+          updatedAt: adjustment.recordedAt
+        } as Expense;
+      })
+    ];
 
     const { startDate, endDate } = resolveDateFilter(timeRange, customStart, customEnd);
     const now = new Date();
@@ -3635,13 +3656,34 @@ export class Database {
 
   public async getFinanceAnalytics(timeRange: string = 'this_year', customStart?: string, customEnd?: string): Promise<FinanceAnalyticsData> {
     const db = this.getDB();
-    const [bkSnaps, expSnaps] = await Promise.all([
+    const [bkSnaps, expSnaps, adjustmentSnaps] = await Promise.all([
       db.collection('bookings').get(),
-      db.collection('expenses').get()
+      db.collection('expenses').get(),
+      db.collection('expenseAdjustments').get()
     ]);
 
     const allBookings = bkSnaps.docs.map(d => d.data() as Booking);
-    const allExpenses = expSnaps.docs.map(d => d.data() as Expense);
+    const baseExpenses = expSnaps.docs.map(d => d.data() as Expense);
+    const expensesById = new Map(baseExpenses.map(expense => [expense.id, expense]));
+    const allAdjustments = adjustmentSnaps.docs.map(d => d.data() as ExpenseAdjustment);
+    // Apply signed corrections on the date they were recorded, without mutating
+    // the immutable source expense. Shared by every chart and aggregate below.
+    const allExpenses = [
+      ...baseExpenses,
+      ...allAdjustments.map(adjustment => {
+        const original = expensesById.get(adjustment.expenseId);
+        return {
+          id: 'adjustment_' + adjustment.id,
+          date: adjustment.date,
+          category: original?.category || 'Other',
+          amount: Number(adjustment.amount || 0),
+          description: 'Expense adjustment: ' + adjustment.reason,
+          paymentMethod: adjustment.paymentMethod,
+          createdAt: adjustment.recordedAt,
+          updatedAt: adjustment.recordedAt
+        } as Expense;
+      })
+    ];
 
     const { startDate, endDate } = resolveDateFilter(timeRange, customStart, customEnd);
 
@@ -4020,13 +4062,16 @@ export class Database {
     limit?: number;
   }): Promise<FinancialTransaction[]> {
     const db = this.getDB();
-    const [bkSnaps, expSnaps] = await Promise.all([
+    const [bkSnaps, expSnaps, adjustmentSnaps] = await Promise.all([
       db.collection('bookings').get(),
-      db.collection('expenses').get()
+      db.collection('expenses').get(),
+      db.collection('expenseAdjustments').get()
     ]);
 
     const allBookings = bkSnaps.docs.map(d => d.data() as Booking);
     const allExpenses = expSnaps.docs.map(d => d.data() as Expense);
+    const allAdjustments = adjustmentSnaps.docs.map(d => d.data() as ExpenseAdjustment);
+    const expensesById = new Map(allExpenses.map(expense => [expense.id, expense]));
 
     const transactions: FinancialTransaction[] = [];
 
@@ -4176,6 +4221,27 @@ export class Database {
         paymentMethod: e.paymentMethod || 'Mobile Money',
         notes: [e.receiptRef ? `Receipt: ${e.receiptRef}` : '', e.notes || ''].filter(Boolean).join(' - ') || undefined,
         expenseId: e.id
+      });
+    }
+
+    // Expense corrections are separate immutable ledger entries. Their signed
+    // value is inverted for cash-flow presentation: a negative expense correction
+    // appears as a positive cash-flow adjustment.
+    for (const adjustment of allAdjustments) {
+      const original = expensesById.get(adjustment.expenseId);
+      transactions.push({
+        id: 'tx_adj_' + adjustment.id,
+        date: adjustment.date,
+        type: 'adjustment',
+        typeLabel: 'Expense Adjustment',
+        title: 'Adjustment - ' + (original?.description || 'Expense'),
+        clientOrPayee: original?.description || 'Expense correction',
+        serviceOrCategory: original?.category || 'Other',
+        amount: -Number(adjustment.amount || 0),
+        status: 'Completed',
+        paymentMethod: adjustment.paymentMethod,
+        notes: [adjustment.reason, adjustment.reference ? 'Ref: ' + adjustment.reference : '', adjustment.notes || ''].filter(Boolean).join(' - '),
+        expenseId: adjustment.expenseId
       });
     }
 
