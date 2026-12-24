@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Booking, BookingStatus, PaymentStatus } from '../../types';
 import {
   CalendarCheck,
@@ -19,7 +19,7 @@ import {
   RefreshCw
 } from 'lucide-react';
 import { SUPPORTED_CURRENCIES, formatGHS, getCurrencyConfig, calculateGHSConversion } from '../../lib/currency';
-import { getExchangeRates } from '../../lib/api';
+import { getExchangeRates, recordBookingPayment, recordBookingRefund } from '../../lib/api';
 
 interface AdminBookingsProps {
   bookings: Booking[];
@@ -30,6 +30,7 @@ interface AdminBookingsProps {
   onDeleteBooking: (id: string) => Promise<void>;
   isCreatingNew?: boolean;
   onCloseCreateNew?: () => void;
+  onRefreshAll?: () => Promise<void>;
 }
 
 export const AdminBookings: React.FC<AdminBookingsProps> = ({
@@ -40,7 +41,8 @@ export const AdminBookings: React.FC<AdminBookingsProps> = ({
   onUpdateBooking,
   onDeleteBooking,
   isCreatingNew = false,
-  onCloseCreateNew
+  onCloseCreateNew,
+  onRefreshAll
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('all');
@@ -77,18 +79,8 @@ export const AdminBookings: React.FC<AdminBookingsProps> = ({
   const [newDeposit, setNewDeposit] = useState<number>(0);
   const [newNotes, setNewNotes] = useState('');
   const [actionLoading, setActionLoading] = useState(false);
+  const pendingLedgerKeys = useRef<Record<string, string>>({});
 
-  // Financial fields for editing selected booking
-  const [editQuoteGHS, setEditQuoteGHS] = useState(0);
-  const [editOriginalCurrency, setEditOriginalCurrency] = useState('GHS');
-  const [editOriginalAmount, setEditOriginalAmount] = useState<number | undefined>(undefined);
-  const [editExchangeRate, setEditExchangeRate] = useState<number | undefined>(undefined);
-  const [editRateType, setEditRateType] = useState<'live' | 'manual' | undefined>('live');
-
-  const [editDeposit, setEditDeposit] = useState(0);
-  const [editAdditional, setEditAdditional] = useState(0);
-  const [editFinal, setEditFinal] = useState(0);
-  const [editRefund, setEditRefund] = useState(0);
   const [editNotes, setEditNotes] = useState('');
 
   // Auto-calculate GHS for new booking quote
@@ -154,40 +146,41 @@ export const AdminBookings: React.FC<AdminBookingsProps> = ({
 
   const handleOpenDetail = (booking: Booking) => {
     onSelectBooking(booking);
-    setEditQuoteGHS(booking.quoteAmount || 0);
-    setEditOriginalCurrency(booking.originalCurrency || 'GHS');
-    setEditOriginalAmount(booking.originalAmount);
-    setEditExchangeRate(booking.exchangeRate);
-    setEditRateType(booking.rateType);
-
-    setEditDeposit(booking.depositAmount || 0);
-    setEditAdditional(booking.additionalPayment || 0);
-    setEditFinal(booking.finalPayment || 0);
-    setEditRefund(booking.refundAmount || 0);
     setEditNotes(booking.notes || '');
   };
 
-  const handleSaveFinancials = async () => {
+  const handleSaveNotes = async () => {
     if (!selectedBooking) return;
-    try {
-      setActionLoading(true);
-      await onUpdateBooking(selectedBooking.id, {
-        quoteAmount: editQuoteGHS,
-        originalCurrency: editOriginalCurrency !== 'GHS' ? editOriginalCurrency : undefined,
-        originalAmount: editOriginalAmount,
-        exchangeRate: editExchangeRate,
-        rateType: editRateType,
-        depositAmount: editDeposit,
-        additionalPayment: editAdditional,
-        finalPayment: editFinal,
-        refundAmount: editRefund,
-        notes: editNotes
-      });
-    } finally {
-      setActionLoading(false);
-    }
+    try { setActionLoading(true); await onUpdateBooking(selectedBooking.id, { notes: editNotes }); }
+    finally { setActionLoading(false); }
   };
 
+  const submitLedgerEntry = async (kind: 'payment' | 'refund') => {
+    if (!selectedBooking || actionLoading) return;
+    const amountText = window.prompt('Enter ' + kind + ' amount in GH₵:');
+    if (amountText === null) return;
+    const amount = Number(amountText);
+    if (!Number.isFinite(amount) || amount <= 0) { window.alert('Enter a valid amount greater than zero.'); return; }
+    const methods = ['Mobile Money', 'Bank Transfer', 'Cash', 'Credit/Debit Card', 'Other'];
+    const paymentMethod = window.prompt('Payment method (' + methods.join(', ') + '):', 'Mobile Money');
+    if (!paymentMethod || !methods.includes(paymentMethod)) { window.alert('Choose one of the supported payment methods.'); return; }
+    const reference = window.prompt('Reference (optional):') || '';
+    const keyName = selectedBooking.id + ':' + kind;
+    const idempotencyKey = pendingLedgerKeys.current[keyName] || (pendingLedgerKeys.current[keyName] = crypto.randomUUID());
+    try {
+      setActionLoading(true);
+      const input = { amount, eventDate: new Date().toISOString().slice(0, 10), paymentMethod, reference, notes: kind === 'refund' ? 'Refund recorded from booking editor' : 'Payment recorded from booking editor', idempotencyKey };
+      if (kind === 'payment') {
+        const component = window.prompt('Payment component (deposit, additional_payment, final_payment):', 'deposit');
+        if (!component || !['deposit', 'additional_payment', 'final_payment'].includes(component)) return;
+        await recordBookingPayment(selectedBooking.id, { ...input, component: component as 'deposit' | 'additional_payment' | 'final_payment' });
+      } else { await recordBookingRefund(selectedBooking.id, input); }
+      delete pendingLedgerKeys.current[keyName];
+      await onRefreshAll?.();
+      window.alert(kind === 'payment' ? 'Payment recorded.' : 'Refund recorded.');
+    } catch (error) { window.alert(error instanceof Error ? error.message : 'Could not record ledger entry. Retry with the same details; the idempotency key will be reused.'); }
+    finally { setActionLoading(false); }
+  };
   const handleStatusChange = async (newStatus: BookingStatus) => {
     if (!selectedBooking) return;
     try {
@@ -696,137 +689,28 @@ export const AdminBookings: React.FC<AdminBookingsProps> = ({
                 </div>
               </div>
 
-              {/* Financial Breakdown Editor */}
+              {/* Ledger-backed financial summary and actions */}
               <div className="p-4 bg-neutral-900/60 border border-neutral-800 space-y-4">
                 <div className="flex items-center justify-between border-b border-neutral-800 pb-2">
-                  <span className="font-bold text-white uppercase tracking-widest text-[11px] flex items-center gap-1.5">
-                    <DollarSign className="w-3.5 h-3.5 text-emerald-400" />
-                    <span>FINANCIAL & PAYMENT BREAKDOWN (GH₵ CANONICAL)</span>
-                  </span>
-                  <span className="text-[10px] font-mono text-neutral-400">
-                    Total Paid:{' '}
-                    <span className="text-emerald-400 font-bold">
-                      {formatGHS(Math.max(0, (editDeposit + editAdditional + editFinal) - editRefund))}
-                    </span>
-                  </span>
+                  <span className="font-bold text-white uppercase tracking-widest text-[11px] flex items-center gap-1.5"><DollarSign className="w-3.5 h-3.5 text-emerald-400" /><span>FINANCIAL LEDGER (GH₵)</span></span>
+                  <span className="text-[10px] text-neutral-500">Read-only totals</span>
                 </div>
-
-                {/* Original Quote Currency Info if foreign */}
-                {selectedBooking.originalCurrency && selectedBooking.originalCurrency !== 'GHS' && (
-                  <div className="p-3 bg-neutral-950 border border-neutral-800 flex items-center justify-between text-xs">
-                    <div>
-                      <span className="text-[10px] text-neutral-500 uppercase block">Foreign Currency Quote</span>
-                      <span className="text-white font-bold">
-                        {selectedBooking.originalCurrency} {selectedBooking.originalAmount?.toLocaleString('en-US', { minimumFractionDigits: 2 })}
-                      </span>
-                    </div>
-                    <div className="text-right text-[10px] text-neutral-400">
-                      <span>Rate Used: 1 {selectedBooking.originalCurrency} = GH₵{selectedBooking.exchangeRate?.toFixed(2)}</span>
-                      <span className="block text-[9px] text-neutral-500">
-                        ({selectedBooking.rateType || 'live'})
-                        {selectedBooking.rateType === 'manual-flagged' && (
-                          <span className="text-amber-400 font-bold ml-1">⚠️ Flagged Deviation</span>
-                        )}
-                      </span>
-                    </div>
-                  </div>
-                )}
-
-                {/* Overpayment Warning */}
-                {((editDeposit + editAdditional + editFinal - editRefund) > editQuoteGHS && editQuoteGHS > 0) && (
-                  <div className="p-3 bg-amber-950/40 border border-amber-800/80 text-amber-300 text-xs font-mono flex items-center gap-2">
-                    <AlertTriangle className="w-4 h-4 shrink-0 text-amber-400" />
-                    <span>
-                      Notice: Total payments received ({formatGHS((editDeposit + editAdditional + editFinal) - editRefund)}) exceed the quote ({formatGHS(editQuoteGHS)}) by {formatGHS(((editDeposit + editAdditional + editFinal) - editRefund) - editQuoteGHS)}.
-                    </span>
-                  </div>
-                )}
-
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div className="space-y-1">
-                    <label className="text-[10px] text-neutral-400 uppercase">Quote Amount (GH₵)</label>
-                    <input
-                      type="number"
-                      step="any"
-                      value={editQuoteGHS}
-                      onChange={e => setEditQuoteGHS(Number(e.target.value))}
-                      className="w-full bg-neutral-950 border border-neutral-800 p-2 text-white font-mono"
-                    />
-                  </div>
-
-                  <div className="space-y-1">
-                    <label className="text-[10px] text-neutral-400 uppercase">Deposit Paid (GH₵)</label>
-                    <input
-                      type="number"
-                      step="any"
-                      value={editDeposit}
-                      onChange={e => setEditDeposit(Number(e.target.value))}
-                      className="w-full bg-neutral-950 border border-neutral-800 p-2 text-white font-mono"
-                    />
-                  </div>
-
-                  <div className="space-y-1">
-                    <label className="text-[10px] text-neutral-400 uppercase">Additional (GH₵)</label>
-                    <input
-                      type="number"
-                      step="any"
-                      value={editAdditional}
-                      onChange={e => setEditAdditional(Number(e.target.value))}
-                      className="w-full bg-neutral-950 border border-neutral-800 p-2 text-white font-mono"
-                    />
-                  </div>
-
-                  <div className="space-y-1">
-                    <label className="text-[10px] text-neutral-400 uppercase">Final Payment (GH₵)</label>
-                    <input
-                      type="number"
-                      step="any"
-                      value={editFinal}
-                      onChange={e => setEditFinal(Number(e.target.value))}
-                      className="w-full bg-neutral-950 border border-neutral-800 p-2 text-white font-mono"
-                    />
-                  </div>
-
-                  <div className="space-y-1">
-                    <label className="text-[10px] text-neutral-400 uppercase">Refund Issued (GH₵)</label>
-                    <input
-                      type="number"
-                      step="any"
-                      value={editRefund}
-                      onChange={e => setEditRefund(Number(e.target.value))}
-                      className="w-full bg-neutral-950 border border-neutral-800 p-2 text-white font-mono"
-                    />
-                  </div>
-
-                  <div className="space-y-1">
-                    <label className="text-[10px] text-neutral-400 uppercase">Outstanding Balance</label>
-                    <div className="w-full bg-neutral-950 border border-neutral-800 p-2 text-amber-300 font-bold font-mono">
-                      {formatGHS(Math.max(0, editQuoteGHS - ((editDeposit + editAdditional + editFinal) - editRefund)))}
-                    </div>
-                  </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div><span className="block text-[10px] text-neutral-500 uppercase">Quote</span><strong className="text-white">{formatGHS(Number(selectedBooking.quoteAmount || 0))}</strong></div>
+                  <div><span className="block text-[10px] text-neutral-500 uppercase">Gross paid</span><strong className="text-emerald-400">{formatGHS(Number(selectedBooking.depositAmount || 0) + Number(selectedBooking.additionalPayment || 0) + Number(selectedBooking.finalPayment || 0))}</strong></div>
+                  <div><span className="block text-[10px] text-neutral-500 uppercase">Refunded</span><strong className="text-rose-400">{formatGHS(Number(selectedBooking.refundAmount || 0))}</strong></div>
+                  <div><span className="block text-[10px] text-neutral-500 uppercase">Outstanding</span><strong className="text-amber-300">{formatGHS(Math.max(0, Number(selectedBooking.quoteAmount || 0) - Number(selectedBooking.totalPaid || 0)))}</strong></div>
                 </div>
-
-                <div className="space-y-1">
-                  <label className="text-[10px] text-neutral-400 uppercase">Private Production Notes</label>
-                  <textarea
-                    rows={3}
-                    value={editNotes}
-                    onChange={e => setEditNotes(e.target.value)}
-                    className="w-full bg-neutral-950 border border-neutral-800 p-2.5 text-white placeholder-neutral-600"
-                    placeholder="Lighting setup, gear list, client delivery link..."
-                  />
+                {selectedBooking.originalCurrency && selectedBooking.originalCurrency !== 'GHS' && <div className="text-[10px] text-neutral-400">Original quote: {selectedBooking.originalCurrency} {selectedBooking.originalAmount?.toLocaleString('en-US', { minimumFractionDigits: 2 })} · Rate: {selectedBooking.exchangeRate?.toFixed(4)} GHS ({selectedBooking.rateType || 'live'})</div>}
+                <p className="text-[10px] leading-relaxed text-neutral-400">Payments and refunds are immutable ledger entries. Use these actions instead of editing historical totals. If a request has an uncertain result, retry with the same details; its idempotency key is retained until success.</p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button disabled={actionLoading} onClick={() => submitLedgerEntry('payment')} className="py-2.5 bg-white text-black font-bold uppercase tracking-wider text-xs disabled:opacity-50">Record payment</button>
+                  <button disabled={actionLoading} onClick={() => submitLedgerEntry('refund')} className="py-2.5 border border-rose-800 text-rose-300 font-bold uppercase tracking-wider text-xs disabled:opacity-50">Record refund</button>
                 </div>
-
-                <button
-                  disabled={actionLoading}
-                  onClick={handleSaveFinancials}
-                  className="w-full py-2.5 bg-white hover:bg-neutral-200 text-black font-bold uppercase tracking-wider text-xs transition-colors cursor-pointer"
-                >
-                  Save Booking & Financial Updates
-                </button>
+                <div className="space-y-1"><label className="text-[10px] text-neutral-400 uppercase">Private Production Notes</label><textarea rows={3} value={editNotes} onChange={e => setEditNotes(e.target.value)} className="w-full bg-neutral-950 border border-neutral-800 p-2.5 text-white placeholder-neutral-600" placeholder="Lighting setup, gear list, client delivery link..." /></div>
+                <button disabled={actionLoading} onClick={handleSaveNotes} className="w-full py-2.5 border border-neutral-700 text-white font-bold uppercase tracking-wider text-xs disabled:opacity-50">Save booking notes</button>
               </div>
             </div>
-
             {/* Footer */}
             <div className="p-4 border-t border-neutral-900 bg-neutral-900/40 flex items-center justify-between">
               <button
