@@ -273,6 +273,42 @@ async function main() {
     assert.equal(ledgerEvents.docs.length, 2, 'legacy deposit opening balance plus one payment event must be present');
     assert.ok(ledgerEvents.docs.some((doc: any) => doc.data().eventType === 'opening_balance' && doc.data().amount === 20));
 
+    // Refunds must be immutable, idempotent, bounded by remaining collected cash,
+    // and atomically update booking and client revenue projections.
+    const refundInput = {
+      amount: 10,
+      eventDate: '2026-12-24',
+      paymentMethod: 'Mobile Money',
+      reference: 'TEST-REFUND-001',
+      notes: 'Emulator-only refund test',
+      idempotencyKey: 'refund-test-key-001'
+    };
+    const recordedRefund = await database.recordBookingRefund(paymentBooking.id, refundInput, 'ci-test');
+    assert.equal(recordedRefund.eventType, 'refund');
+    assert.equal(recordedRefund.amount, 10);
+    assert.ok(recordedRefund.requestFingerprint, 'refund event must persist its request fingerprint');
+    const refundRetry = await database.recordBookingRefund(paymentBooking.id, refundInput, 'ci-test');
+    assert.equal(refundRetry.id, recordedRefund.id, 'idempotent refund retry must return the original event');
+    await assert.rejects(
+      () => database.recordBookingRefund(paymentBooking.id, { ...refundInput, amount: 11 }, 'ci-test'),
+      (error: any) => error?.code === 'IDEMPOTENCY_CONFLICT',
+      'same refund idempotency key with changed amount must be rejected'
+    );
+    await assert.rejects(
+      () => database.recordBookingRefund(paymentBooking.id, { ...refundInput, amount: 41, idempotencyKey: 'refund-too-large-001' }, 'ci-test'),
+      (error: any) => error?.code === 'INVALID_FINANCIAL_VALUE',
+      'refund cannot exceed remaining collected balance'
+    );
+    const paymentBookingAfterRefund = await database.getBookingById(paymentBooking.id);
+    assert.equal(paymentBookingAfterRefund?.refundAmount, 10);
+    assert.equal(paymentBookingAfterRefund?.totalPaid, 40);
+    assert.equal(paymentBookingAfterRefund?.flaggedOverpayment, false);
+    const ledgerClientAfterRefund = await database.getClients('ledger-payment@example.invalid');
+    assert.equal(ledgerClientAfterRefund[0].totalRevenue, 40);
+    const ledgerEventsAfterRefund = await (database as any).firestore.collection('financialEvents')
+      .where('bookingId', '==', paymentBooking.id).get();
+    assert.equal(ledgerEventsAfterRefund.docs.length, 3, 'refund must append one event without duplicating prior entries');
+
     const clientsAfterCreate = await database.getClients('finance-test@example.invalid');
     assert.equal(clientsAfterCreate.length, 1);
     assert.equal(clientsAfterCreate[0].bookingsCount, 1);
