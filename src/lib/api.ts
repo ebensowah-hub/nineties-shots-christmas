@@ -9,6 +9,7 @@ import {
   ServiceItem,
   SiteConfig,
   AuditLog,
+  FinancialEvent,
   InquiryStatus,
   BookingStatus,
   PaymentStatus,
@@ -382,6 +383,25 @@ export async function updateAdminBooking(id: string, updates: Partial<Booking>):
   });
   if (!res.ok) throw new Error('Failed to update booking');
   return res.json();
+}
+
+export async function recordBookingPayment(id: string, input: {
+  amount: number;
+  component: 'deposit' | 'additional_payment' | 'final_payment';
+  eventDate: string;
+  paymentMethod: string;
+  reference?: string;
+  notes?: string;
+  idempotencyKey?: string;
+}): Promise<FinancialEvent> {
+  const res = await fetch(`/api/admin/bookings/${encodeURIComponent(id)}/payments`, {
+    method: 'POST',
+    headers: getAuthHeaders(),
+    body: JSON.stringify({ ...input, idempotencyKey: input.idempotencyKey || crypto.randomUUID() })
+  });
+  const data = await res.json().catch(() => ({ error: 'Failed to record payment' }));
+  if (!res.ok) throw new Error(data.message || data.error || 'Failed to record payment');
+  return data;
 }
 
 export async function deleteAdminBooking(id: string): Promise<void> {
