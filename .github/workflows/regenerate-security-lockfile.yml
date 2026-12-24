@@ -1,6 +1,7 @@
 name: Regenerate security-patched npm lockfile
 
 on:
+  workflow_dispatch:
   pull_request:
     branches:
       - feat/inquiry-notifications-incident-alerts
