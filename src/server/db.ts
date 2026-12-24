@@ -3511,16 +3511,27 @@ export class Database {
   // ==================== FINANCIAL CALCULATIONS & ANALYTICS ====================
   public async getFinanceOverview(timeRange: string = 'all', customStart?: string, customEnd?: string): Promise<FinanceOverviewStats> {
     const db = this.getDB();
-    const [bkSnaps, expSnaps, adjustmentSnaps] = await Promise.all([
+    // Use immutable ledger events as the source of truth where a booking has
+    // entered the ledger. Legacy bookings without events retain their historical
+    // projection-based rows until their first ledger mutation.
+    const [bkSnaps, expSnaps, adjustmentSnaps, financialEventSnaps] = await Promise.all([
       db.collection('bookings').get(),
       db.collection('expenses').get(),
-      db.collection('expenseAdjustments').get()
+      db.collection('expenseAdjustments').get(),
+      db.collection('financialEvents').get()
     ]);
-
     const allBookings = bkSnaps.docs.map(d => d.data() as Booking);
     const baseExpenses = expSnaps.docs.map(d => d.data() as Expense);
     const expensesById = new Map<string, Expense>(baseExpenses.map(expense => [expense.id, expense]));
     const allAdjustments = adjustmentSnaps.docs.map(d => d.data() as ExpenseAdjustment);
+    const allFinancialEvents = financialEventSnaps.docs.map(d => d.data() as FinancialEvent);
+    const financialEventsByBooking = new Map<string, FinancialEvent[]>();
+    for (const event of allFinancialEvents) {
+      if (!event.bookingId) continue;
+      const rows = financialEventsByBooking.get(event.bookingId) || [];
+      rows.push(event);
+      financialEventsByBooking.set(event.bookingId, rows);
+    }
     // Apply signed corrections on the date they were recorded, without mutating
     // the immutable source expense. Shared by every chart and aggregate below.
     const allExpenses = [
@@ -4090,6 +4101,50 @@ export class Database {
       const isCancelled = b.bookingStatus === 'Cancelled';
       const quote = Number(b.quoteAmount || 0);
       const paid = Number(b.totalPaid || 0);
+      const date = b.date || (b.createdAt ? b.createdAt.split('T')[0] : new Date().toISOString().split('T')[0]);
+      const bookingEvents = financialEventsByBooking.get(b.id) || [];
+      const hasLedgerHistory = bookingEvents.length > 0;
+
+      if (hasLedgerHistory) {
+        for (const event of bookingEvents) {
+          if (!['payment', 'refund', 'opening_balance'].includes(event.eventType)) continue;
+          const legacyDateUnknown = Boolean(event.legacyDateUnknown) || !event.eventDate;
+          const eventDate = event.eventDate || date;
+          const isRefund = event.eventType === 'refund';
+          const component = event.component || 'deposit';
+          const componentLabel = component === 'deposit' ? 'Deposit' :
+            component === 'additional_payment' ? 'Additional Payment' : 'Final Payment';
+          const retained = isCancelled && !isRefund;
+          const status: FinancialTransaction['status'] = isRefund
+            ? 'Refunded'
+            : retained ? 'Cancelled — Payment Retained'
+            : (paid >= quote && quote > 0 ? 'Paid' : 'Partially Paid');
+          transactions.push({
+            id: event.id,
+            date: eventDate,
+            type: isRefund ? 'refund' : component,
+            typeLabel: isRefund ? 'Client Refund' :
+              event.eventType === 'opening_balance' ? 'Legacy ' + componentLabel + ' (date unavailable)' : componentLabel + ' Payment',
+            title: (isRefund ? 'Refund - ' : event.eventType === 'opening_balance' ? 'Legacy ' : '') + componentLabel + ' - ' + b.serviceTitle,
+            clientOrPayee: event.clientName || b.clientName,
+            serviceOrCategory: event.serviceTitle || b.serviceTitle,
+            amount: isRefund ? -Number(event.amount || 0) : Number(event.amount || 0),
+            status,
+            paymentMethod: event.paymentMethod || 'Unspecified (legacy)',
+            notes: [
+              'Booking ref: ' + b.bookingReference,
+              event.reference ? 'Ref: ' + event.reference : '',
+              event.notes || '',
+              legacyDateUnknown ? 'Original transaction date unavailable; booking date shown.' : ''
+            ].filter(Boolean).join(' - '),
+            bookingId: b.id,
+            bookingRef: b.bookingReference
+          });
+        }
+      } else {
+      const isCancelled = b.bookingStatus === 'Cancelled';
+      const quote = Number(b.quoteAmount || 0);
+      const paid = Number(b.totalPaid || 0);
       const deposit = Number(b.depositAmount || 0);
       const finalP = Number(b.finalPayment || 0);
       const additional = Number(b.additionalPayment || 0);
@@ -4213,6 +4268,7 @@ export class Database {
           bookingId: b.id,
           bookingRef: b.bookingReference
         });
+      }
       }
     }
 
