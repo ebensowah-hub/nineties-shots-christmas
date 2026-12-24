@@ -48,6 +48,10 @@ function sendOperationError(res: Response, err: any, fallbackMessage: string): v
     res.status(503).json({ error: 'STORAGE_UNAVAILABLE', message: 'Durable storage is temporarily unavailable. No financial changes were accepted.' });
     return;
   }
+  if (code === 'IDEMPOTENCY_CONFLICT') {
+    res.status(409).json({ error: 'IDEMPOTENCY_CONFLICT', message: err.message || 'This idempotency key was already used with different request details.' });
+    return;
+  }
   if (code === 'INVALID_FINANCIAL_VALUE') {
     res.status(400).json({ error: 'VALIDATION_FAILED', message: err.message || 'Financial values are invalid.' });
     return;
