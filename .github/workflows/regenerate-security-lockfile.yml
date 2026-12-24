@@ -1,0 +1,47 @@
+name: Regenerate security-patched npm lockfile
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches:
+      - feat/inquiry-notifications-incident-alerts
+    paths:
+      - package.json
+
+permissions:
+  contents: write
+  pull-requests: read
+
+concurrency:
+  group: security-lockfile-${{ github.event.pull_request.head.ref }}
+  cancel-in-progress: false
+
+jobs:
+  lockfile:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.ref }}
+          persist-credentials: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Regenerate package lock without running install scripts
+        run: npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+      - name: Commit updated lockfile
+        run: |
+          if git diff --quiet -- package-lock.json; then
+            echo "Lockfile already current."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add package-lock.json
+          git commit -m "fix(security): update es-toolkit lockfile"
+          git push
+      - name: Install locked dependencies without lifecycle scripts
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Audit dependency tree
+        run: npm audit --audit-level=moderate
