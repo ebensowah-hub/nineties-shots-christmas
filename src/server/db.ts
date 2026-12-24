@@ -3664,7 +3664,7 @@ export class Database {
 
     const allBookings = bkSnaps.docs.map(d => d.data() as Booking);
     const baseExpenses = expSnaps.docs.map(d => d.data() as Expense);
-    const expensesById = new Map(baseExpenses.map(expense => [expense.id, expense]));
+    const expensesById = new Map<string, Expense>(baseExpenses.map(expense => [expense.id, expense]));
     const allAdjustments = adjustmentSnaps.docs.map(d => d.data() as ExpenseAdjustment);
     // Apply signed corrections on the date they were recorded, without mutating
     // the immutable source expense. Shared by every chart and aggregate below.
