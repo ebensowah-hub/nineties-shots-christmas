@@ -3430,7 +3430,8 @@ export class Database {
     const reason = String(input.reason || '').trim();
     const key = String(input.idempotencyKey || '').trim();
     const method = String(input.paymentMethod || '');
-    if (!Number.isFinite(amount) || amount === 0 || !isValidDateOnly(input.date) ||
+    if (!Number.isFinite(amount) || amount === 0 || Math.abs(amount) > 1_000_000_000_000 ||
+      !Number.isSafeInteger(Math.round(Number(input.amount) * 100)) || !isValidDateOnly(input.date) ||
       !reason || reason.length > 500 ||
       !['Mobile Money', 'Bank Transfer', 'Cash', 'Credit/Debit Card', 'Other'].includes(method) ||
       key.length < 8 || key.length > 128 ||
