@@ -347,13 +347,14 @@ export const AdminFinance: React.FC<AdminFinanceProps> = ({ bookings, onRefreshA
   // Export Expenses to CSV
   const handleExportExpensesCSV = () => {
     if (filteredExpenses.length === 0) return;
-    const headers = ['ID', 'Date', 'Category', 'Description', 'Amount (GHS)', 'Payment Method', 'Receipt Ref', 'Notes'];
+    const headers = ['ID', 'Date', 'Category', 'Description', 'Adjusted Amount (GHS)', 'Adjustment Count', 'Payment Method', 'Receipt Ref', 'Notes'];
     const rows = filteredExpenses.map(e => [
       e.id,
       e.date,
       `"${e.category}"`,
       `"${e.description.replace(/"/g, '""')}"`,
-      e.amount.toFixed(2),
+      Number(e.adjustedAmount ?? e.amount).toFixed(2),
+      String(e.adjustmentCount || 0),
       `"${e.paymentMethod}"`,
       `"${e.receiptRef || ''}"`,
       `"${(e.notes || '').replace(/"/g, '""')}"`
