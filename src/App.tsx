@@ -87,7 +87,7 @@ export default function App() {
     const handleHashChange = () => {
       const hash = window.location.hash.replace('#', '').toLowerCase();
       
-      if (hash === 'admin' || hash === 'login' || hash === 'portal') {
+      if (hash === 'admin' || hash.startsWith('admin-') || hash === 'login' || hash === 'portal') {
         setIsAdminMode(true);
         return;
       }

@@ -54,6 +54,17 @@ import { AdminAuditLog } from './AdminAuditLog';
 import { MustChangePasswordModal } from './MustChangePasswordModal';
 import { Loader2, RefreshCw, Eye, Menu } from 'lucide-react';
 
+const ADMIN_TABS: AdminTab[] = [
+  'dashboard', 'inquiries', 'bookings', 'calendar', 'clients',
+  'portfolio', 'services', 'finance', 'analytics', 'settings', 'audit'
+];
+
+const getAdminTabFromHash = (): AdminTab => {
+  const hash = window.location.hash.replace(/^#/, '').toLowerCase();
+  const candidate = hash.startsWith('admin-') ? hash.slice('admin-'.length) : 'dashboard';
+  return ADMIN_TABS.includes(candidate as AdminTab) ? candidate as AdminTab : 'dashboard';
+};
+
 interface AdminLayoutProps {
   user: AdminUser;
   onLogout: () => void;
@@ -62,7 +73,7 @@ interface AdminLayoutProps {
 
 export const AdminLayout: React.FC<AdminLayoutProps> = ({ user, onLogout, onViewPublicSite }) => {
   const [currentUser, setCurrentUser] = useState<AdminUser>(user);
-  const [activeTab, setActiveTab] = useState<AdminTab>('dashboard');
+  const [activeTab, setActiveTab] = useState<AdminTab>(getAdminTabFromHash);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -128,6 +139,20 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({ user, onLogout, onView
   useEffect(() => {
     loadAllData();
   }, []);
+
+  // Keep the selected admin section deep-linkable and restore it on refresh.
+  useEffect(() => {
+    const syncTabFromHash = () => setActiveTab(getAdminTabFromHash());
+    window.addEventListener('hashchange', syncTabFromHash);
+    return () => window.removeEventListener('hashchange', syncTabFromHash);
+  }, []);
+
+  useEffect(() => {
+    const nextHash = `#admin-${activeTab}`;
+    if (window.location.hash !== nextHash) {
+      window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}${nextHash}`);
+    }
+  }, [activeTab]);
 
   const handleLogout = async () => {
     try {
