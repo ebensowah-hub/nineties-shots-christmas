@@ -781,6 +781,23 @@ async function startServer() {
     }
   });
 
+  app.post('/api/admin/bookings/:id/payments', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const event = await db.recordBookingPayment(req.params.id, {
+        amount: req.body.amount,
+        component: req.body.component,
+        eventDate: req.body.eventDate,
+        paymentMethod: req.body.paymentMethod,
+        reference: req.body.reference,
+        notes: req.body.notes,
+        idempotencyKey: req.body.idempotencyKey
+      }, req.adminUser!.username);
+      res.status(201).json(event);
+    } catch (err) {
+      sendOperationError(res, err, 'Failed to record payment');
+    }
+  });
+
   app.delete('/api/admin/bookings/:id', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
     try {
       const success = await db.deleteBooking(req.params.id, req.adminUser!.username);
