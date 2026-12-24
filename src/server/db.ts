@@ -2178,7 +2178,8 @@ export class Database {
       }
     }
 
-    if (isStrictStorageMode()) {
+    // Firestore-backed instances must transact booking lifecycle writes with ledger writes.
+    if (this.firestore && this.firestoreAvailable) {
       return this.runProductionTransaction(async (transaction, firestore) => {
         const bookingRef = firestore.collection('bookings').doc(id);
         const bookingSnap = await transaction.get(bookingRef);
@@ -2390,12 +2391,21 @@ export class Database {
   }
 
   public async deleteBooking(id: string, adminUsername: string): Promise<boolean> {
-    if (isStrictStorageMode()) {
+    // Firestore-backed instances must transact deletion with ledger writes.
+    if (this.firestore && this.firestoreAvailable) {
       return this.runProductionTransaction(async (transaction, firestore) => {
         const bookingRef = firestore.collection('bookings').doc(id);
         const bookingSnap = await transaction.get(bookingRef);
         if (!bookingSnap.exists) return false;
         const booking = bookingSnap.data() as Booking;
+        const ledgerEvents = await transaction.get(
+          firestore.collection('financialEvents').where('bookingId', '==', id).limit(1)
+        );
+        if (!ledgerEvents.empty) {
+          const error: any = new Error('This booking has append-only financial ledger history and cannot be deleted. Cancel or update it instead.');
+          error.code = 'FINANCIAL_RECORD_LOCKED';
+          throw error;
+        }
         const financialHistory = [
           booking.quoteAmount, booking.originalAmount, booking.depositAmount,
           booking.additionalPayment, booking.finalPayment, booking.refundAmount,
