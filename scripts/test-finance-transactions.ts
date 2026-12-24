@@ -844,7 +844,7 @@ async function main() {
     for (const action of ['Service Added', 'Service Updated', 'Service Deleted', 'Settings Updated', 'Currency Converted', 'Conversion History Clear Batch', 'Conversion History Cleared']) {
       assert.ok(auditLogs.some(log => log.action === action), 'missing transactional audit record: ' + action);
     }
-    for (const action of ['Booking Created', 'Booking Updated', 'Booking Deleted', 'Expense Created', 'Expense Updated', 'Expense Deleted', 'Inquiry Status Changed', 'Inquiry Deleted', 'Client Profile Updated', 'Admin Login', 'Password Changed', 'Revoke All Sessions', 'Admin Password Reset']) {
+    for (const action of ['Booking Created', 'Booking Updated', 'Booking Deleted', 'Expense Created', 'Expense Adjusted', 'Inquiry Status Changed', 'Inquiry Deleted', 'Client Profile Updated', 'Admin Login', 'Password Changed', 'Revoke All Sessions', 'Admin Password Reset']) {
       assert.ok(auditLogs.some(log => log.action === action), 'missing transactional audit record: ' + action);
     }
 
