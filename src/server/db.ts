@@ -4083,15 +4083,24 @@ export class Database {
     limit?: number;
   }): Promise<FinancialTransaction[]> {
     const db = this.getDB();
-    const [bkSnaps, expSnaps, adjustmentSnaps] = await Promise.all([
+    const [bkSnaps, expSnaps, adjustmentSnaps, financialEventSnaps] = await Promise.all([
       db.collection('bookings').get(),
       db.collection('expenses').get(),
-      db.collection('expenseAdjustments').get()
+      db.collection('expenseAdjustments').get(),
+      db.collection('financialEvents').get()
     ]);
 
     const allBookings = bkSnaps.docs.map(d => d.data() as Booking);
     const allExpenses = expSnaps.docs.map(d => d.data() as Expense);
     const allAdjustments = adjustmentSnaps.docs.map(d => d.data() as ExpenseAdjustment);
+    const allFinancialEvents = financialEventSnaps.docs.map(d => d.data() as FinancialEvent);
+    const financialEventsByBooking = new Map<string, FinancialEvent[]>();
+    for (const event of allFinancialEvents) {
+      if (!event.bookingId) continue;
+      const rows = financialEventsByBooking.get(event.bookingId) || [];
+      rows.push(event);
+      financialEventsByBooking.set(event.bookingId, rows);
+    }
     const expensesById = new Map<string, Expense>(allExpenses.map(expense => [expense.id, expense]));
 
     const transactions: FinancialTransaction[] = [];
