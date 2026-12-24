@@ -3350,7 +3350,7 @@ export class Database {
     adminUsername: string
   ): Promise<Expense> {
 
-    if (isStrictStorageMode()) {
+    if (isStrictStorageMode() || !this.firestore || !this.firestoreAvailable) {
       const id = 'exp_' + Date.now() + '_' + crypto.randomBytes(4).toString('hex');
       const amt = roundNonNegativeMoney(data.amount, 'Expense amount');
       if (amt <= 0) {
