@@ -2184,6 +2184,25 @@ export class Database {
         const bookingSnap = await transaction.get(bookingRef);
         if (!bookingSnap.exists) return null;
         const booking = bookingSnap.data() as Booking;
+        const financialFields: Array<keyof Booking> = [
+          'quoteAmount', 'originalAmount', 'originalCurrency', 'exchangeRate',
+          'rateType', 'convertedAt', 'depositAmount', 'additionalPayment',
+          'finalPayment', 'refundAmount'
+        ];
+        const changesFinancialFields = financialFields.some(field =>
+          Object.prototype.hasOwnProperty.call(editableUpdates, field) &&
+          (editableUpdates as any)[field] !== (booking as any)[field]
+        );
+        if (changesFinancialFields) {
+          const ledgerEvents = await transaction.get(
+            firestore.collection('financialEvents').where('bookingId', '==', id).limit(1)
+          );
+          if (!ledgerEvents.empty) {
+            const error: any = new Error('Financial fields are locked after ledger initialization. Record payments and refunds through the append-only ledger.');
+            error.code = 'FINANCIAL_RECORD_LOCKED';
+            throw error;
+          }
+        }
         const merged: Booking = {
           ...booking, ...editableUpdates,
           id: booking.id, bookingReference: booking.bookingReference,
@@ -2261,6 +2280,24 @@ export class Database {
     if (!snap.exists) return null;
 
     const booking = snap.data() as Booking;
+    const financialFields: Array<keyof Booking> = [
+      'quoteAmount', 'originalAmount', 'originalCurrency', 'exchangeRate',
+      'rateType', 'convertedAt', 'depositAmount', 'additionalPayment',
+      'finalPayment', 'refundAmount'
+    ];
+    const changesFinancialFields = financialFields.some(field =>
+      Object.prototype.hasOwnProperty.call(editableUpdates, field) &&
+      (editableUpdates as any)[field] !== (booking as any)[field]
+    );
+    if (changesFinancialFields) {
+      const ledgerEvents = await db.collection('financialEvents')
+        .where('bookingId', '==', id).limit(1).get();
+      if (!ledgerEvents.empty) {
+        const error: any = new Error('Financial fields are locked after ledger initialization. Record payments and refunds through the append-only ledger.');
+        error.code = 'FINANCIAL_RECORD_LOCKED';
+        throw error;
+      }
+    }
     const oldStatus = booking.bookingStatus;
     const oldPaid = Number.isFinite(Number(booking.totalPaid)) ? Number(booking.totalPaid) : 0;
 
