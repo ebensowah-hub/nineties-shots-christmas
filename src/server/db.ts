@@ -623,8 +623,14 @@ export class Database {
 
         const setColList = (newList: any[]) => {
           if (colName !== 'settings') {
+            const previousList = (self.localStore as any)[colName];
             (self.localStore as any)[colName] = newList;
-            self.saveLocalStore();
+            try {
+              self.saveLocalStore();
+            } catch (error) {
+              (self.localStore as any)[colName] = previousList;
+              throw error;
+            }
           }
         };
 
@@ -696,10 +702,16 @@ export class Database {
                 }
               }
               if (colName === 'settings') {
-                self.localStore.settings = { ...self.localStore.settings, ...cleanData };
-                self.saveLocalStore();
+                const previousSettings = self.localStore.settings;
+                self.localStore.settings = { ...previousSettings, ...cleanData };
+                try {
+                  self.saveLocalStore();
+                } catch (error) {
+                  self.localStore.settings = previousSettings;
+                  throw error;
+                }
               } else {
-                const list = getColList();
+                const list = [...getColList()];
                 const lookupKey = 'id';
                 const matchVal = cleanData[lookupKey] || id;
                 const idx = list.findIndex((it: any) => it[lookupKey] === matchVal);
@@ -732,10 +744,16 @@ export class Database {
                 }
               }
               if (colName === 'settings') {
-                self.localStore.settings = { ...self.localStore.settings, ...cleanData };
-                self.saveLocalStore();
+                const previousSettings = self.localStore.settings;
+                self.localStore.settings = { ...previousSettings, ...cleanData };
+                try {
+                  self.saveLocalStore();
+                } catch (error) {
+                  self.localStore.settings = previousSettings;
+                  throw error;
+                }
               } else {
-                const list = getColList();
+                const list = [...getColList()];
                 const lookupKey = 'id';
                 const idx = list.findIndex((it: any) => it[lookupKey] === id);
                 if (idx >= 0) {
