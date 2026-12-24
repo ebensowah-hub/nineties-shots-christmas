@@ -3211,8 +3211,20 @@ export class Database {
     paymentMethod?: string;
   }): Promise<Expense[]> {
     const db = this.getDB();
-    const snaps = await db.collection('expenses').get();
-    let list = snaps.docs.map(d => d.data() as Expense);
+    const [snaps, adjustmentSnaps] = await Promise.all([
+      db.collection('expenses').get(),
+      db.collection('expenseAdjustments').get()
+    ]);
+    const adjustments = adjustmentSnaps.docs.map((doc: any) => doc.data() as ExpenseAdjustment);
+    let list = snaps.docs.map(d => {
+      const expense = d.data() as Expense;
+      const related = adjustments.filter(item => item.expenseId === expense.id);
+      return {
+        ...expense,
+        adjustedAmount: Math.round((Number(expense.amount || 0) + related.reduce((sum, item) => sum + Number(item.amount || 0), 0) + Number.EPSILON) * 100) / 100,
+        adjustmentCount: related.length
+      };
+    });
 
     if (filter) {
       if (filter.category && filter.category !== 'all') {
@@ -3253,8 +3265,18 @@ export class Database {
 
   public async getExpenseById(id: string): Promise<Expense | null> {
     const db = this.getDB();
-    const snap = await db.collection('expenses').doc(id).get();
-    return snap.exists ? (snap.data() as Expense) : null;
+    const [snap, adjustmentSnaps] = await Promise.all([
+      db.collection('expenses').doc(id).get(),
+      db.collection('expenseAdjustments').get()
+    ]);
+    if (!snap.exists) return null;
+    const expense = snap.data() as Expense;
+    const related = adjustmentSnaps.docs.map((doc: any) => doc.data() as ExpenseAdjustment).filter(item => item.expenseId === id);
+    return {
+      ...expense,
+      adjustedAmount: Math.round((Number(expense.amount || 0) + related.reduce((sum, item) => sum + Number(item.amount || 0), 0) + Number.EPSILON) * 100) / 100,
+      adjustmentCount: related.length
+    };
   }
 
   public async createExpense(
