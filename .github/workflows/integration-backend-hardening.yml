@@ -5,10 +5,12 @@ on:
     branches:
       - integration/safe-backend-hardening
       - feature/booking-finance-atomicity
+      - fix/append-only-financial-ledger
   pull_request:
     branches:
       - main
       - integration/safe-backend-hardening
+      - feat/inquiry-notifications-incident-alerts
 
 permissions:
   contents: read
@@ -37,8 +39,8 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - name: Test atomic finance operations against Firestore emulator
-        run: npx --yes firebase-tools@14 emulators:exec --only firestore --project demo-nineties-shots-finance --non-interactive "npm run test:finance:transactions"
+      - name: Test Firestore security rules and atomic finance operations against emulator
+        run: npx --yes firebase-tools@14 emulators:exec --only firestore --project demo-nineties-shots-finance --non-interactive "npm run test:firestore:rules && npm run test:finance:transactions"
       - run: npm run build
       - name: Build production Docker image
         run: docker build --pull=false -t nineties-shots-ci .

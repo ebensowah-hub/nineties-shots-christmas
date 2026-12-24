@@ -24,3 +24,22 @@ assert.ok((limited.retryAfterSeconds || 0) > 0);
 clearLoginAttempts(singleIp, username);
 assert.equal(checkLoginRateLimit(singleIp, username).allowed, true);
 console.log('Login rate-limit regression checks passed.');
+
+
+// Rotating usernames must not bypass the independent per-IP limit.
+const rotatingIp = '192.0.2.200';
+for (let i = 0; i < 20; i += 1) {
+  const rotatingUser = `admin-rotation-${i}`;
+  assert.equal(checkLoginRateLimit(rotatingIp, rotatingUser).allowed, true);
+  const result = recordFailedLogin(rotatingIp, rotatingUser);
+  assert.equal(result.shouldAudit, true, 'each new IP/username pair may emit one audit record');
+}
+const networkLimited = checkLoginRateLimit(rotatingIp, 'another-username');
+assert.equal(networkLimited.allowed, false, 'rotating usernames must not bypass the global per-IP threshold');
+assert.ok((networkLimited.retryAfterSeconds || 0) > 0);
+
+// Repeated failures for the same pair should not create an unbounded audit trail.
+const auditIp = '192.0.2.201';
+const auditUser = 'audit-throttle-user';
+assert.equal(recordFailedLogin(auditIp, auditUser).shouldAudit, true);
+assert.equal(recordFailedLogin(auditIp, auditUser).shouldAudit, false);

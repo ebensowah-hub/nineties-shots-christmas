@@ -32,7 +32,10 @@ import {
   ExpenseCategory,
   FinanceOverviewStats,
   FinancialTransaction,
-  FinanceAnalyticsData
+  FinanceAnalyticsData,
+  FinancialEvent,
+  ExpenseAdjustment,
+  ExpenseBalance
 } from '../types';
 import { portfolioItems as defaultPortfolioItems, heroImage as defaultHero, photographerPortrait as defaultPortrait } from '../data/portfolioData';
 import { servicesData as defaultServices } from '../data/servicesData';
@@ -41,6 +44,7 @@ import { siteConfig as defaultSiteConfig } from '../data/siteConfig';
 export interface StoredAdminUser extends AdminUser {
   passwordHash: string;
   mustChangePassword?: boolean;
+  sessionVersion?: number;
 }
 
 export interface Session {
@@ -49,6 +53,7 @@ export interface Session {
   username: string;
   createdAt: string;
   expiresAt: string;
+  sessionVersion?: number;
 }
 
 export interface DatabaseSchema {
@@ -78,6 +83,9 @@ export interface DatabaseSchema {
   analyticsEvents: AnalyticsEvent[];
   auditLogs: AuditLog[];
   conversionHistory: CurrencyConversionRecord[];
+  financialEvents: FinancialEvent[];
+  expenseAdjustments: ExpenseAdjustment[];
+  expenseBalances: ExpenseBalance[];
 }
 
 function isStrictStorageMode(): boolean {
@@ -318,7 +326,10 @@ export class Database {
     settings: getDefaultSettings(),
     analyticsEvents: [],
     auditLogs: [],
-    conversionHistory: []
+    conversionHistory: [],
+    financialEvents: [],
+    expenseAdjustments: [],
+    expenseBalances: []
   };
 
   constructor() {
@@ -857,6 +868,8 @@ export class Database {
         const salt = bcrypt.genSaltSync(10);
         targetAdmin.passwordHash = bcrypt.hashSync(envResetPassword, salt);
         targetAdmin.mustChangePassword = true;
+        targetAdmin.sessionVersion = Number(targetAdmin.sessionVersion || 0) + 1;
+        this.localStore.sessions = this.localStore.sessions.filter(session => session.userId !== targetAdmin.id);
         this.saveLocalStore();
         console.log(`[NINETIES SHOTS] Admin password for "${targetAdmin.username}" securely updated via environment configuration.`);
       }
@@ -909,29 +922,28 @@ export class Database {
           }
           const resetFingerprint = crypto.createHash('sha256').update(envResetPassword).digest('hex');
           const resetMarkerRef = realDb.collection('systemConfig').doc('adminPasswordReset');
+          let resetAdminId: string | undefined;
+          let resetSessionVersion: number | undefined;
           await realDb.runTransaction(async (transaction) => {
             const [latestAdminSnap, resetMarkerSnap] = await Promise.all([
               transaction.get(target.ref),
               transaction.get(resetMarkerRef)
             ]);
             if (resetMarkerSnap.exists && resetMarkerSnap.data()?.secretFingerprint === resetFingerprint) return;
-            if (!latestAdminSnap.exists) {
-              throw new Error('Configured administrator disappeared during password reset.');
-            }
+            if (!latestAdminSnap.exists) throw new Error('Configured administrator disappeared during password reset.');
             const latestAdmin = latestAdminSnap.data() as StoredAdminUser;
             const needsPasswordChange = !bcrypt.compareSync(envResetPassword, latestAdmin.passwordHash);
-            let sessions: any = null;
-            if (needsPasswordChange) sessions = await transaction.get(realDb.collection('sessions'));
             if (needsPasswordChange) {
               const passwordHash = bcrypt.hashSync(envResetPassword, bcrypt.genSaltSync(10));
+              resetAdminId = latestAdmin.id;
+              resetSessionVersion = Number(latestAdmin.sessionVersion || 0) + 1;
               const audit = this.buildAuditLog(
                 'Admin Password Reset', latestAdmin.username, 'auth', latestAdmin.id,
-                'One-time configured startup password reset applied; existing administrator sessions invalidated'
+                'One-time configured startup password reset applied; prior sessions invalidated by session-version rotation'
               );
-              transaction.update(target.ref, { passwordHash, mustChangePassword: true });
-              sessions.docs
-                .filter((doc: any) => doc.data().userId === latestAdmin.id)
-                .forEach((doc: any) => transaction.delete(doc.ref));
+              transaction.update(target.ref, {
+                passwordHash, mustChangePassword: true, sessionVersion: resetSessionVersion
+              });
               transaction.set(realDb.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
             }
             transaction.set(resetMarkerRef, {
@@ -939,6 +951,9 @@ export class Database {
               appliedAt: new Date().toISOString()
             });
           });
+          if (resetAdminId && resetSessionVersion !== undefined) {
+            await this.cleanupAdminSessions(resetAdminId, resetSessionVersion);
+          }
           console.log('[DB] One-time administrator reset configuration processed; repeat startups will not reapply the same secret.');
         }
 
@@ -1031,12 +1046,12 @@ export class Database {
         if (!bcrypt.compareSync(plainPassword, admin.passwordHash)) {
           return { success: false, error: 'Invalid credentials' };
         }
-        const session: Session = { id: hashSessionToken(token), userId: admin.id, username: admin.username, createdAt, expiresAt };
+        const session: Session = { id: hashSessionToken(token), userId: admin.id, username: admin.username, createdAt, expiresAt, sessionVersion: Number(admin.sessionVersion || 0) };
         const audit = this.buildAuditLog('Admin Login', admin.username, 'auth', admin.id, 'Successful administrator login');
         transaction.set(firestore.collection('sessions').doc(session.id), sanitizeForFirestore(session));
         transaction.update(adminDoc.ref, { lastLoginAt: createdAt });
         transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
-        const { passwordHash: _, ...safeUser } = admin;
+        const { passwordHash: _, sessionVersion: __, ...safeUser } = admin;
         return {
           success: true,
           user: { ...safeUser, mustChangePassword: Boolean(admin.mustChangePassword) },
@@ -1066,7 +1081,8 @@ export class Database {
       userId: admin.id,
       username: admin.username,
       createdAt: new Date().toISOString(),
-      expiresAt
+      expiresAt,
+      sessionVersion: Number(admin.sessionVersion || 0)
     };
 
     await db.collection('sessions').doc(session.id).set(sanitizeForFirestore(session));
@@ -1074,7 +1090,7 @@ export class Database {
 
     await this.addAuditLog('Admin Login', admin.username, 'auth', admin.id, 'Successful administrator login');
 
-    const { passwordHash: _, ...safeUser } = admin;
+    const { passwordHash: _, sessionVersion: __, ...safeUser } = admin;
     return {
       success: true,
       user: {
@@ -1116,7 +1132,11 @@ export class Database {
       if (!adminSnap.exists) return null;
 
       const admin = adminSnap.data() as StoredAdminUser;
-      const { passwordHash: _, ...safeUser } = admin;
+      if (Number(session.sessionVersion || 0) !== Number(admin.sessionVersion || 0)) {
+        await sessionRef.delete();
+        return null;
+      }
+      const { passwordHash: _, sessionVersion: __, ...safeUser } = admin;
       return {
         ...safeUser,
         mustChangePassword: Boolean(admin.mustChangePassword)
@@ -1139,32 +1159,82 @@ export class Database {
     }
   }
 
-  public async revokeAllSessions(userId: string, adminUsername: string = 'admin'): Promise<number> {
-    if (isStrictStorageMode()) {
-      return this.runProductionTransaction(async (transaction, firestore) => {
-        const sessionsSnap = await transaction.get(firestore.collection('sessions'));
-        const userSessions = sessionsSnap.docs.filter((doc: any) => (doc.data() as Session).userId === userId);
-        const audit = this.buildAuditLog(
-          'Revoke All Sessions', adminUsername, 'auth', userId,
-          `Revoked ${userSessions.length} active sessions`
-        );
-        userSessions.forEach((doc: any) => transaction.delete(doc.ref));
-        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
-        return userSessions.length;
+  private async cleanupAdminSessions(userId: string, keepSessionVersion?: number): Promise<void> {
+    try {
+      let docs: any[] = [];
+      if (isStrictStorageMode()) {
+        if (!this.firestore || !this.firestoreAvailable) return;
+        const snapshot = await this.firestore.collection('sessions').where('userId', '==', userId).get();
+        docs = snapshot.docs;
+      } else {
+        const snapshot = await this.getDB().collection('sessions').get();
+        docs = snapshot.docs.filter((doc: any) => (doc.data() as Session).userId === userId);
+      }
+      const now = Date.now();
+      docs = docs.filter(doc => {
+        const session = doc.data() as Session;
+        const expiresAt = new Date(session.expiresAt || 0).getTime();
+        const expired = !Number.isFinite(expiresAt) || expiresAt <= now;
+        const staleVersion = keepSessionVersion !== undefined
+          && Number(session.sessionVersion || 0) < keepSessionVersion;
+        return expired || staleVersion;
       });
+      for (let i = 0; i < docs.length; i += 499) {
+        const chunk = docs.slice(i, i + 499);
+        if (isStrictStorageMode()) {
+          const batch = this.firestore!.batch();
+          chunk.forEach(doc => batch.delete(doc.ref));
+          await batch.commit();
+        } else {
+          const batch = this.getDB().batch();
+          chunk.forEach(doc => batch.delete(doc.ref));
+          await batch.commit();
+        }
+      }
+    } catch (err: any) {
+      // Version checks already make stale sessions unusable. Physical cleanup
+      // is best-effort so a cleanup failure cannot undo a password rotation.
+      console.warn('[DB] Stale session cleanup deferred; old sessions remain invalid by version:', err?.message || err);
     }
-    const db = this.getDB();
-    const sessionsSnaps = await db.collection('sessions').get();
-    const userSessions = sessionsSnaps.docs.filter(d => (d.data() as Session).userId === userId);
+  }
 
-    if (userSessions.length > 0) {
-      const batch = db.batch();
-      userSessions.forEach(d => batch.delete(d.ref));
-      await batch.commit();
+  public async revokeAllSessions(userId: string, adminUsername: string = 'admin'): Promise<number> {
+    let sessionCount = 0;
+    let nextSessionVersion = 0;
+    if (isStrictStorageMode()) {
+      if (!this.firestore || !this.firestoreAvailable) {
+        const error: any = new Error('Durable Firestore storage is unavailable; sessions were not changed.');
+        error.code = 'STORAGE_UNAVAILABLE';
+        throw error;
+      }
+      const snapshot = await this.firestore.collection('sessions').where('userId', '==', userId).get();
+      sessionCount = snapshot.size;
+      await this.runProductionTransaction(async (transaction, firestore) => {
+        const adminRef = firestore.collection('adminUsers').doc(userId);
+        const adminSnap = await transaction.get(adminRef);
+        if (!adminSnap.exists) { const error: any = new Error('Administrator not found.'); error.code = 'RECORD_NOT_FOUND'; throw error; }
+        const admin = adminSnap.data() as StoredAdminUser;
+        nextSessionVersion = Number(admin.sessionVersion || 0) + 1;
+        const audit = this.buildAuditLog('Revoke All Sessions', adminUsername, 'auth', userId,
+          `Invalidated ${sessionCount} sessions by advancing the administrator session version`);
+        transaction.update(adminRef, { sessionVersion: nextSessionVersion });
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+      });
+    } else {
+      const db = this.getDB();
+      const adminRef = db.collection('adminUsers').doc(userId);
+      const adminSnap = await adminRef.get();
+      if (!adminSnap.exists) { const error: any = new Error('Administrator not found.'); error.code = 'RECORD_NOT_FOUND'; throw error; }
+      const admin = adminSnap.data() as StoredAdminUser;
+      const sessionsSnap = await db.collection('sessions').get();
+      sessionCount = sessionsSnap.docs.filter((doc: any) => (doc.data() as Session).userId === userId).length;
+      nextSessionVersion = Number(admin.sessionVersion || 0) + 1;
+      await adminRef.update({ sessionVersion: nextSessionVersion });
+      await this.addAuditLog('Revoke All Sessions', adminUsername, 'auth', userId,
+        `Invalidated ${sessionCount} sessions by advancing the administrator session version`);
     }
-
-    await this.addAuditLog('Revoke All Sessions', adminUsername, 'auth', userId, `Revoked ${userSessions.length} active sessions`);
-    return userSessions.length;
+    await this.cleanupAdminSessions(userId, nextSessionVersion);
+    return sessionCount;
   }
 
   public async updateAdminPassword(
@@ -1173,147 +1243,99 @@ export class Database {
     newPlain: string,
     adminUsername: string
   ): Promise<{ success: boolean; error?: string; newToken?: string; user?: AdminUser }> {
-    if (!newPlain || newPlain.length < 8) {
-      return { success: false, error: 'New password must be at least 8 characters long' };
-    }
+    if (!newPlain || newPlain.length < 8) return { success: false, error: 'New password must be at least 8 characters long' };
     if (isStrictStorageMode()) {
       const newHash = bcrypt.hashSync(newPlain, bcrypt.genSaltSync(10));
       const newToken = crypto.randomBytes(32).toString('hex');
       const now = new Date().toISOString();
       const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
-      return this.runProductionTransaction(async (transaction, firestore) => {
+      let nextSessionVersion = 0;
+      const result = await this.runProductionTransaction(async (transaction, firestore) => {
         const adminRef = firestore.collection('adminUsers').doc(userId);
         const adminSnap = await transaction.get(adminRef);
         if (!adminSnap.exists) return { success: false, error: 'Administrator not found' };
         const admin = adminSnap.data() as StoredAdminUser;
-        if (!bcrypt.compareSync(currentPlain, admin.passwordHash)) {
-          return { success: false, error: 'Current password is incorrect' };
-        }
-        const sessionsSnap = await transaction.get(firestore.collection('sessions'));
-        const audit = this.buildAuditLog(
-          'Password Changed', adminUsername, 'auth', admin.id,
-          'Admin password successfully updated and existing sessions invalidated'
-        );
-        transaction.update(adminRef, { passwordHash: newHash, mustChangePassword: false });
-        sessionsSnap.docs
-          .filter((doc: any) => (doc.data() as Session).userId === userId)
-          .forEach((doc: any) => transaction.delete(doc.ref));
+        if (!bcrypt.compareSync(currentPlain, admin.passwordHash)) return { success: false, error: 'Current password is incorrect' };
+        nextSessionVersion = Number(admin.sessionVersion || 0) + 1;
+        const audit = this.buildAuditLog('Password Changed', adminUsername, 'auth', admin.id,
+          'Admin password updated; prior sessions invalidated by session-version rotation');
+        transaction.update(adminRef, { passwordHash: newHash, mustChangePassword: false, sessionVersion: nextSessionVersion });
         const sessionId = hashSessionToken(newToken);
         transaction.set(firestore.collection('sessions').doc(sessionId), sanitizeForFirestore({
-          id: sessionId,
-          userId: admin.id,
-          username: admin.username,
-          createdAt: now,
-          expiresAt
+          id: sessionId, userId: admin.id, username: admin.username, createdAt: now, expiresAt,
+          sessionVersion: nextSessionVersion
         }));
         transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
-        const { passwordHash: _, ...userSafe } = admin;
-        return {
-          success: true,
-          newToken,
-          user: { ...userSafe, mustChangePassword: false }
-        };
+        const { passwordHash: _, sessionVersion: __, ...userSafe } = admin;
+        return { success: true, newToken, user: { ...userSafe, mustChangePassword: false } };
       });
+      if (result.success) await this.cleanupAdminSessions(userId, nextSessionVersion);
+      return result;
     }
     const db = this.getDB();
     const adminRef = db.collection('adminUsers').doc(userId);
     const adminSnap = await adminRef.get();
     if (!adminSnap.exists) return { success: false, error: 'Administrator not found' };
-
     const admin = adminSnap.data() as StoredAdminUser;
-    if (!bcrypt.compareSync(currentPlain, admin.passwordHash)) {
-      return { success: false, error: 'Current password is incorrect' };
-    }
-
-    if (!newPlain || newPlain.length < 8) {
-      return { success: false, error: 'New password must be at least 8 characters long' };
-    }
-
+    if (!bcrypt.compareSync(currentPlain, admin.passwordHash)) return { success: false, error: 'Current password is incorrect' };
     const newHash = bcrypt.hashSync(newPlain, bcrypt.genSaltSync(10));
-    await adminRef.update({
-      passwordHash: newHash,
-      mustChangePassword: false
-    });
-
-    // Invalidate all existing sessions for this admin
-    const sessionsSnaps = await db.collection('sessions').get();
-    const userSessions = sessionsSnaps.docs.filter(d => (d.data() as Session).userId === userId);
-    if (userSessions.length > 0) {
-      const batch = db.batch();
-      userSessions.forEach(d => batch.delete(d.ref));
-      await batch.commit();
-    }
-
-    // Create a fresh new valid session
+    const nextSessionVersion = Number(admin.sessionVersion || 0) + 1;
+    await adminRef.update({ passwordHash: newHash, mustChangePassword: false, sessionVersion: nextSessionVersion });
     const newToken = crypto.randomBytes(32).toString('hex');
+    const now = new Date().toISOString();
     const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
     const sessionId = hashSessionToken(newToken);
     await db.collection('sessions').doc(sessionId).set(sanitizeForFirestore({
-      id: sessionId,
-      userId: admin.id,
-      username: admin.username,
-      createdAt: new Date().toISOString(),
-      expiresAt
+      id: sessionId, userId: admin.id, username: admin.username, createdAt: now, expiresAt,
+      sessionVersion: nextSessionVersion
     }));
-
-    await this.addAuditLog('Password Changed', adminUsername, 'auth', admin.id, 'Admin password successfully updated and existing sessions invalidated');
-
-    const { passwordHash: _, ...userSafe } = admin;
-    return {
-      success: true,
-      newToken,
-      user: {
-        ...userSafe,
-        mustChangePassword: false
-      }
-    };
+    await this.addAuditLog('Password Changed', adminUsername, 'auth', admin.id,
+      'Admin password updated; prior sessions invalidated by session-version rotation');
+    await this.cleanupAdminSessions(userId, nextSessionVersion);
+    const { passwordHash: _, sessionVersion: __, ...userSafe } = admin;
+    return { success: true, newToken, user: { ...userSafe, mustChangePassword: false } };
   }
 
   public async resetAdminPassword(newPlain: string, adminUsername: string = 'admin'): Promise<boolean> {
-    if (!newPlain || newPlain.length < 8) {
-      throw new Error('Password must be at least 8 characters long');
-    }
+    if (!newPlain || newPlain.length < 8) throw new Error('Password must be at least 8 characters long');
+    const newHash = bcrypt.hashSync(newPlain, bcrypt.genSaltSync(10));
     if (isStrictStorageMode()) {
-      const newHash = bcrypt.hashSync(newPlain, bcrypt.genSaltSync(10));
-      return this.runProductionTransaction(async (transaction, firestore) => {
+      const reset = await this.runProductionTransaction(async (transaction, firestore) => {
         const adminSnaps = await transaction.get(firestore.collection('adminUsers'));
         const adminDoc = adminSnaps.docs.find((doc: any) =>
           String(doc.data().username || '').toLowerCase() === adminUsername.toLowerCase()
         );
         if (!adminDoc) return false;
         const admin = adminDoc.data() as StoredAdminUser;
-        const sessionsSnap = await transaction.get(firestore.collection('sessions'));
-        const audit = this.buildAuditLog(
-          'Admin Password Reset', admin.username, 'auth', admin.id,
-          'Administrator password reset via server CLI/recovery'
-        );
-        transaction.update(adminDoc.ref, { passwordHash: newHash, mustChangePassword: false });
-        sessionsSnap.docs.forEach((doc: any) => transaction.delete(doc.ref));
+        const audit = this.buildAuditLog('Admin Password Reset', admin.username, 'auth', admin.id,
+          'Administrator password reset; all previous sessions invalidated by session-version rotation');
+        transaction.update(adminDoc.ref, {
+          passwordHash: newHash, mustChangePassword: false,
+          sessionVersion: Number(admin.sessionVersion || 0) + 1
+        });
         transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
         return true;
       });
+      if (reset) {
+        const admins = await this.firestore!.collection('adminUsers').get();
+        const admin = admins.docs.map((doc: any) => doc.data() as StoredAdminUser)
+          .find(user => user.username.toLowerCase() === adminUsername.toLowerCase());
+        if (admin) await this.cleanupAdminSessions(admin.id, Number(admin.sessionVersion || 0));
+      }
+      return reset;
     }
     const db = this.getDB();
     const adminSnaps = await db.collection('adminUsers').get();
-    const admins = adminSnaps.docs.map(d => d.data() as StoredAdminUser);
-    const admin = admins.find(u => u.username.toLowerCase() === adminUsername.toLowerCase());
+    const admin = adminSnaps.docs.map((doc: any) => doc.data() as StoredAdminUser)
+      .find(user => user.username.toLowerCase() === adminUsername.toLowerCase());
     if (!admin) return false;
-
-    const newHash = bcrypt.hashSync(newPlain, bcrypt.genSaltSync(10));
     await db.collection('adminUsers').doc(admin.id).update({
-      passwordHash: newHash,
-      mustChangePassword: false
+      passwordHash: newHash, mustChangePassword: false,
+      sessionVersion: Number(admin.sessionVersion || 0) + 1
     });
-
-    // Invalidate all active sessions
-    const sessionsSnaps = await db.collection('sessions').get();
-    if (!sessionsSnaps.empty) {
-      const batch = db.batch();
-      sessionsSnaps.docs.forEach(d => batch.delete(d.ref));
-      await batch.commit();
-    }
-
-    await this.addAuditLog('Admin Password Reset', admin.username, 'auth', admin.id, 'Administrator password reset via server CLI/recovery');
+    await this.addAuditLog('Admin Password Reset', admin.username, 'auth', admin.id,
+      'Administrator password reset; all previous sessions invalidated by session-version rotation');
+    await this.cleanupAdminSessions(admin.id, Number(admin.sessionVersion || 0) + 1);
     return true;
   }
 
@@ -1645,13 +1667,18 @@ export class Database {
 
   // ==================== BOOKINGS ====================
   public async createBooking(data: Partial<Booking>, adminUsername: string): Promise<Booking> {
+    if ([data.depositAmount, data.additionalPayment, data.finalPayment, data.refundAmount].some(value => Number(value || 0) !== 0)) {
+      const error: any = new Error('New bookings cannot contain payments or refunds. Record each financial event separately after creating the booking.');
+      error.code = 'FINANCIAL_RECORD_LOCKED';
+      throw error;
+    }
     const db = this.getDB();
     const bookingRef = generateReference('NS');
     const quote = roundNonNegativeMoney(data.quoteAmount, 'Quote amount');
-    const deposit = roundNonNegativeMoney(data.depositAmount, 'Deposit amount');
-    const additional = roundNonNegativeMoney(data.additionalPayment, 'Additional payment');
-    const finalP = roundNonNegativeMoney(data.finalPayment, 'Final payment');
-    const refund = roundNonNegativeMoney(data.refundAmount, 'Refund amount');
+    const deposit = 0; // Payments are recorded only through the append-only financial event API.
+    const additional = 0;
+    const finalP = 0;
+    const refund = 0;
     const collected = Math.round((deposit + additional + finalP + Number.EPSILON) * 100) / 100;
     if (refund > collected) {
       const error: any = new Error('Refund amount cannot exceed the total amount collected.');
@@ -1874,13 +1901,325 @@ export class Database {
     return snap.exists ? (snap.data() as Booking) : null;
   }
 
+
+  private buildLegacyOpeningEvents(booking: Booking, recordedAt: string): FinancialEvent[] {
+    const base = {
+      bookingId: booking.id, bookingReference: booking.bookingReference, clientId: booking.clientId,
+      clientName: booking.clientName, serviceTitle: booking.serviceTitle,
+      currency: 'GHS' as const, recordedAt, paymentMethod: 'Unspecified (legacy)' as const,
+      actor: 'system-migration', legacyDateUnknown: true
+    };
+    const result: FinancialEvent[] = [];
+    const components: Array<{ field: 'depositAmount' | 'additionalPayment' | 'finalPayment'; component: 'deposit' | 'additional_payment' | 'final_payment' }> = [
+      { field: 'depositAmount', component: 'deposit' },
+      { field: 'additionalPayment', component: 'additional_payment' },
+      { field: 'finalPayment', component: 'final_payment' }
+    ];
+    for (const item of components) {
+      const amount = Number(booking[item.field] || 0);
+      if (amount <= 0) continue;
+      result.push({
+        ...base, id: 'legacy-' + item.component + '-' + booking.id,
+        eventType: 'opening_balance', component: item.component, amount,
+        idempotencyKey: 'legacy-opening:' + booking.id + ':' + item.component,
+        notes: 'Imported legacy gross payment component. Original payment date and method were not recorded.'
+      });
+    }
+    const refund = Number(booking.refundAmount || 0);
+    if (refund > 0) {
+      result.push({
+        ...base, id: 'legacy-refund-' + booking.id,
+        eventType: 'refund', amount: refund,
+        idempotencyKey: 'legacy-opening:' + booking.id + ':refund',
+        notes: 'Imported legacy refund total. Original refund date and method were not recorded.'
+      });
+    }
+    return result;
+  }
+
+  // ==================== APPEND-ONLY PAYMENT / REFUND LEDGER ====================
+  public async recordBookingPayment(
+    bookingId: string,
+    input: { amount: number; component: 'deposit' | 'additional_payment' | 'final_payment'; eventDate: string; paymentMethod: string; reference?: string; notes?: string; idempotencyKey: string },
+    adminUsername: string
+  ): Promise<FinancialEvent> {
+    const amount = roundNonNegativeMoney(input.amount, 'Payment amount');
+    if (amount <= 0 || !isValidDateOnly(input.eventDate) || !['Mobile Money', 'Bank Transfer', 'Cash', 'Credit/Debit Card', 'Other'].includes(input.paymentMethod) || String(input.idempotencyKey || '').trim().length < 8 || String(input.idempotencyKey || '').length > 128 || String(input.reference || '').length > 120 || String(input.notes || '').length > 500 || !['deposit', 'additional_payment', 'final_payment'].includes(input.component)) {
+      const error: any = new Error('A positive payment amount, valid payment date, payment method and idempotency key are required.');
+      error.code = 'INVALID_FINANCIAL_VALUE';
+      throw error;
+    }
+    const id = 'fe_' + crypto.createHash('sha256').update(bookingId + ':payment:' + input.idempotencyKey).digest('hex').slice(0, 40);
+    const now = new Date().toISOString();
+    const db = this.getDB();
+    if (isStrictStorageMode() || (this.firestore !== null && this.firestoreAvailable)) {
+      return this.runProductionTransaction(async (transaction, firestore) => {
+        const eventRef = firestore.collection('financialEvents').doc(id);
+        const existingEvent = await transaction.get(eventRef);
+        if (existingEvent.exists) return existingEvent.data() as FinancialEvent;
+        const bookingRef = firestore.collection('bookings').doc(bookingId);
+        const bookingSnap = await transaction.get(bookingRef);
+        if (!bookingSnap.exists) {
+          const error: any = new Error('Booking not found.');
+          error.code = 'RECORD_NOT_FOUND';
+          throw error;
+        }
+        const booking = bookingSnap.data() as Booking;
+        const priorEvents = await transaction.get(firestore.collection('financialEvents').where('bookingId', '==', bookingId).limit(1));
+        const legacyOpeningEvents = priorEvents.empty ? this.buildLegacyOpeningEvents(booking, now) : [];
+        const componentField = input.component === 'deposit' ? 'depositAmount' : input.component === 'additional_payment' ? 'additionalPayment' : 'finalPayment';
+        const updatedComponent = roundNonNegativeMoney(Number(booking[componentField] || 0) + amount, 'Payment total');
+        const collected = roundNonNegativeMoney(Number(booking.depositAmount || 0) + Number(booking.additionalPayment || 0) + Number(booking.finalPayment || 0) + amount, 'Collected total');
+        const refunded = Number(booking.refundAmount || 0);
+        const totalPaid = Math.max(0, Math.round((collected - refunded + Number.EPSILON) * 100) / 100);
+        const clientRef = booking.clientId ? firestore.collection('clients').doc(booking.clientId) : null;
+        const clientSnap = clientRef ? await transaction.get(clientRef) : null;
+        if (clientRef && !clientSnap?.exists) {
+          const error: any = new Error('Associated client record is missing; payment was not recorded.');
+          error.code = 'RECORD_NOT_FOUND';
+          throw error;
+        }
+        const event: FinancialEvent = { id, bookingId, bookingReference: booking.bookingReference, clientId: booking.clientId, clientName: booking.clientName, serviceTitle: booking.serviceTitle, eventType: 'payment', component: input.component, amount, currency: 'GHS', eventDate: input.eventDate, recordedAt: now, paymentMethod: input.paymentMethod as any, reference: input.reference?.trim() || undefined, notes: input.notes?.trim() || undefined, actor: adminUsername, idempotencyKey: input.idempotencyKey };
+        const audit = this.buildAuditLog('Payment Recorded', adminUsername, 'finance', id, 'Recorded GH₵' + amount.toFixed(2) + ' payment for ' + booking.bookingReference);
+        for (const legacyEvent of legacyOpeningEvents) transaction.set(firestore.collection('financialEvents').doc(legacyEvent.id), sanitizeForFirestore(legacyEvent));
+        transaction.set(eventRef, sanitizeForFirestore(event));
+        transaction.update(bookingRef, { [componentField]: updatedComponent, totalPaid, flaggedOverpayment: Number(booking.quoteAmount || 0) > 0 && totalPaid > Number(booking.quoteAmount || 0), paymentStatus: derivePaymentStatus(Number(booking.quoteAmount || 0), collected, refunded, input.component === 'deposit' ? updatedComponent : Number(booking.depositAmount || 0)), updatedAt: now });
+        if (clientRef && clientSnap) transaction.update(clientRef, { totalRevenue: Math.round((Number(clientSnap.data()?.totalRevenue || 0) + amount + Number.EPSILON) * 100) / 100, updatedAt: now });
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+        return event;
+      });
+    }
+    const eventRef = db.collection('financialEvents').doc(id);
+    const existing = await eventRef.get();
+    if (existing.exists) return existing.data() as FinancialEvent;
+    const bookingRef = db.collection('bookings').doc(bookingId);
+    const bookingSnap = await bookingRef.get();
+    if (!bookingSnap.exists) { const error: any = new Error('Booking not found.'); error.code = 'RECORD_NOT_FOUND'; throw error; }
+    const booking = bookingSnap.data() as Booking;
+    const priorEvents = await db.collection('financialEvents').get();
+    const hasPriorEvents = priorEvents.docs.some((doc: any) => (doc.data() as FinancialEvent).bookingId === bookingId);
+    const legacyOpeningEvents = hasPriorEvents ? [] : this.buildLegacyOpeningEvents(booking, now);
+    const componentField = input.component === 'deposit' ? 'depositAmount' : input.component === 'additional_payment' ? 'additionalPayment' : 'finalPayment';
+    const collected = roundNonNegativeMoney(Number(booking.depositAmount || 0) + Number(booking.additionalPayment || 0) + Number(booking.finalPayment || 0) + amount, 'Collected total');
+    const refunded = Number(booking.refundAmount || 0);
+    const totalPaid = Math.max(0, Math.round((collected - refunded + Number.EPSILON) * 100) / 100);
+    const event: FinancialEvent = { id, bookingId, bookingReference: booking.bookingReference, clientId: booking.clientId, clientName: booking.clientName, serviceTitle: booking.serviceTitle, eventType: 'payment', component: input.component, amount, currency: 'GHS', eventDate: input.eventDate, recordedAt: now, paymentMethod: input.paymentMethod as any, reference: input.reference?.trim() || undefined, notes: input.notes?.trim() || undefined, actor: adminUsername, idempotencyKey: input.idempotencyKey };
+    for (const legacyEvent of legacyOpeningEvents) await db.collection('financialEvents').doc(legacyEvent.id).set(sanitizeForFirestore(legacyEvent));
+    await eventRef.set(sanitizeForFirestore(event));
+    await bookingRef.update({ [componentField]: roundNonNegativeMoney(Number(booking[componentField] || 0) + amount, 'Payment total'), totalPaid, flaggedOverpayment: Number(booking.quoteAmount || 0) > 0 && totalPaid > Number(booking.quoteAmount || 0), paymentStatus: derivePaymentStatus(Number(booking.quoteAmount || 0), collected, refunded, input.component === 'deposit' ? Number(booking.depositAmount || 0) + amount : Number(booking.depositAmount || 0)), updatedAt: now });
+    if (booking.clientId) { const clientRef = db.collection('clients').doc(booking.clientId); const clientSnap = await clientRef.get(); if (clientSnap.exists) await clientRef.update({ totalRevenue: Math.round((Number(clientSnap.data()?.totalRevenue || 0) + amount + Number.EPSILON) * 100) / 100, updatedAt: now }); }
+    await this.addAuditLog('Payment Recorded', adminUsername, 'finance', id, 'Recorded GH₵' + amount.toFixed(2) + ' payment for ' + booking.bookingReference);
+    return event;
+  }
+
+  public async recordBookingRefund(
+    bookingId: string,
+    input: { amount: number; eventDate: string; paymentMethod: string; reference?: string; notes?: string; idempotencyKey: string },
+    adminUsername: string
+  ): Promise<FinancialEvent> {
+    const amount = roundNonNegativeMoney(input.amount, 'Refund amount');
+    if (amount <= 0 || !isValidDateOnly(input.eventDate) || !['Mobile Money', 'Bank Transfer', 'Cash', 'Credit/Debit Card', 'Other'].includes(input.paymentMethod) || String(input.idempotencyKey || '').trim().length < 8 || String(input.idempotencyKey || '').length > 128 || String(input.reference || '').length > 120 || String(input.notes || '').length > 500) {
+      const error: any = new Error('A positive refund amount, valid refund date, refund method and idempotency key are required.');
+      error.code = 'INVALID_FINANCIAL_VALUE';
+      throw error;
+    }
+    const id = 'fe_' + crypto.createHash('sha256').update(bookingId + ':refund:' + input.idempotencyKey).digest('hex').slice(0, 40);
+    const now = new Date().toISOString();
+    const db = this.getDB();
+    if (isStrictStorageMode() || (this.firestore !== null && this.firestoreAvailable)) {
+      return this.runProductionTransaction(async (transaction, firestore) => {
+        const eventRef = firestore.collection('financialEvents').doc(id);
+        const existing = await transaction.get(eventRef);
+        if (existing.exists) return existing.data() as FinancialEvent;
+        const bookingRef = firestore.collection('bookings').doc(bookingId);
+        const bookingSnap = await transaction.get(bookingRef);
+        if (!bookingSnap.exists) { const error: any = new Error('Booking not found.'); error.code = 'RECORD_NOT_FOUND'; throw error; }
+        const booking = bookingSnap.data() as Booking;
+        const priorEvents = await transaction.get(firestore.collection('financialEvents').where('bookingId', '==', bookingId).limit(1));
+        const legacyOpeningEvents = priorEvents.empty ? this.buildLegacyOpeningEvents(booking, now) : [];
+        const gross = Number(booking.depositAmount || 0) + Number(booking.additionalPayment || 0) + Number(booking.finalPayment || 0);
+        const alreadyRefunded = Number(booking.refundAmount || 0);
+        if (amount > gross - alreadyRefunded + 0.000001) { const error: any = new Error('Refund cannot exceed the remaining amount collected.'); error.code = 'INVALID_FINANCIAL_VALUE'; throw error; }
+        const totalPaid = Math.max(0, Math.round((gross - alreadyRefunded - amount + Number.EPSILON) * 100) / 100);
+        const clientRef = booking.clientId ? firestore.collection('clients').doc(booking.clientId) : null;
+        const clientSnap = clientRef ? await transaction.get(clientRef) : null;
+        if (clientRef && !clientSnap?.exists) { const error: any = new Error('Associated client record is missing; refund was not recorded.'); error.code = 'RECORD_NOT_FOUND'; throw error; }
+        const event: FinancialEvent = { id, bookingId, bookingReference: booking.bookingReference, clientId: booking.clientId, clientName: booking.clientName, serviceTitle: booking.serviceTitle, eventType: 'refund', amount, currency: 'GHS', eventDate: input.eventDate, recordedAt: now, paymentMethod: input.paymentMethod as any, reference: input.reference?.trim() || undefined, notes: input.notes?.trim() || undefined, actor: adminUsername, idempotencyKey: input.idempotencyKey };
+        const audit = this.buildAuditLog('Refund Recorded', adminUsername, 'finance', id, 'Recorded GH₵' + amount.toFixed(2) + ' refund for ' + booking.bookingReference);
+        for (const legacyEvent of legacyOpeningEvents) transaction.set(firestore.collection('financialEvents').doc(legacyEvent.id), sanitizeForFirestore(legacyEvent));
+        transaction.set(eventRef, sanitizeForFirestore(event));
+        transaction.update(bookingRef, { refundAmount: Math.round((alreadyRefunded + amount + Number.EPSILON) * 100) / 100, totalPaid, paymentStatus: derivePaymentStatus(Number(booking.quoteAmount || 0), gross, alreadyRefunded + amount, Number(booking.depositAmount || 0)), updatedAt: now });
+        if (clientRef && clientSnap?.exists) transaction.update(clientRef, { totalRevenue: Math.max(0, Math.round((Number(clientSnap.data()?.totalRevenue || 0) - amount + Number.EPSILON) * 100) / 100), updatedAt: now });
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+        return event;
+      });
+    }
+    const eventRef = db.collection('financialEvents').doc(id);
+    const existingEvent = await eventRef.get();
+    if (existingEvent.exists) return existingEvent.data() as FinancialEvent;
+    const bookingRef = db.collection('bookings').doc(bookingId);
+    const snap = await bookingRef.get();
+    if (!snap.exists) { const error: any = new Error('Booking not found.'); error.code = 'RECORD_NOT_FOUND'; throw error; }
+    const booking = snap.data() as Booking;
+    const priorEvents = await db.collection('financialEvents').get();
+    const hasPriorEvents = priorEvents.docs.some((doc: any) => (doc.data() as FinancialEvent).bookingId === bookingId);
+    const legacyOpeningEvents = hasPriorEvents ? [] : this.buildLegacyOpeningEvents(booking, now);
+    const gross = Number(booking.depositAmount || 0) + Number(booking.additionalPayment || 0) + Number(booking.finalPayment || 0);
+    const alreadyRefunded = Number(booking.refundAmount || 0);
+    if (amount > gross - alreadyRefunded + 0.000001) { const error: any = new Error('Refund cannot exceed the remaining amount collected.'); error.code = 'INVALID_FINANCIAL_VALUE'; throw error; }
+    const event: FinancialEvent = { id, bookingId, bookingReference: booking.bookingReference, clientId: booking.clientId, clientName: booking.clientName, serviceTitle: booking.serviceTitle, eventType: 'refund', amount, currency: 'GHS', eventDate: input.eventDate, recordedAt: now, paymentMethod: input.paymentMethod as any, reference: input.reference?.trim() || undefined, notes: input.notes?.trim() || undefined, actor: adminUsername, idempotencyKey: input.idempotencyKey };
+    // Preserve pre-ledger balances without inventing historical dates.
+    for (const legacyEvent of legacyOpeningEvents) {
+      await db.collection('financialEvents').doc(legacyEvent.id).set(sanitizeForFirestore(legacyEvent));
+    }
+    await db.collection('financialEvents').doc(id).set(sanitizeForFirestore(event));
+    const totalPaid = Math.max(0, Math.round((gross - alreadyRefunded - amount + Number.EPSILON) * 100) / 100);
+    await bookingRef.update({ refundAmount: alreadyRefunded + amount, totalPaid, paymentStatus: derivePaymentStatus(Number(booking.quoteAmount || 0), gross, alreadyRefunded + amount, Number(booking.depositAmount || 0)), updatedAt: now });
+    if (booking.clientId) { const clientRef = db.collection('clients').doc(booking.clientId); const clientSnap = await clientRef.get(); if (clientSnap.exists) await clientRef.update({ totalRevenue: Math.max(0, Math.round((Number(clientSnap.data()?.totalRevenue || 0) - amount + Number.EPSILON) * 100) / 100), updatedAt: now }); }
+    await this.addAuditLog('Refund Recorded', adminUsername, 'finance', id, 'Recorded GH₵' + amount.toFixed(2) + ' refund for ' + booking.bookingReference);
+    return event;
+  }
+
+  public async recordBookingPaymentReversal(
+    bookingId: string,
+    input: { relatedEventId: string; amount: number; eventDate: string; reason: string; idempotencyKey: string },
+    adminUsername: string
+  ): Promise<FinancialEvent> {
+    const amount = roundNonNegativeMoney(input.amount, 'Reversal amount');
+    if (amount <= 0 || !input.relatedEventId || !isValidDateOnly(input.eventDate) ||
+      !String(input.reason || '').trim() || String(input.reason).length > 500 ||
+      String(input.idempotencyKey || '').trim().length < 8 || String(input.idempotencyKey || '').length > 128) {
+      const error: any = new Error('A positive reversal amount, original payment, valid date, reason and idempotency key are required.');
+      error.code = 'INVALID_FINANCIAL_VALUE';
+      throw error;
+    }
+    const id = 'fe_' + crypto.createHash('sha256').update(bookingId + ':payment_reversal:' + input.idempotencyKey).digest('hex').slice(0, 40);
+    const now = new Date().toISOString();
+    const db = this.getDB();
+    if (isStrictStorageMode() || (this.firestore !== null && this.firestoreAvailable)) {
+      return this.runProductionTransaction(async (transaction, firestore) => {
+        const reversalRef = firestore.collection('financialEvents').doc(id);
+        const existing = await transaction.get(reversalRef);
+        if (existing.exists) return existing.data() as FinancialEvent;
+        const originalRef = firestore.collection('financialEvents').doc(input.relatedEventId);
+        const originalSnap = await transaction.get(originalRef);
+        if (!originalSnap.exists) { const error: any = new Error('Original payment event was not found.'); error.code = 'RECORD_NOT_FOUND'; throw error; }
+        const original = originalSnap.data() as FinancialEvent;
+        if (original.eventType !== 'payment' || original.bookingId !== bookingId) {
+          const error: any = new Error('Only a payment event belonging to this booking can be reversed.');
+          error.code = 'INVALID_FINANCIAL_VALUE'; throw error;
+        }
+        const priorReversals = await transaction.get(firestore.collection('financialEvents').where('relatedEventId', '==', input.relatedEventId));
+        const alreadyReversed = priorReversals.docs
+          .map((doc: any) => doc.data() as FinancialEvent)
+          .filter((event: FinancialEvent) => event.eventType === 'payment_reversal')
+          .reduce((sum: number, event: FinancialEvent) => sum + Number(event.amount || 0), 0);
+        const available = Math.max(0, Number(original.amount || 0) - alreadyReversed);
+        if (amount > available + 0.000001) { const error: any = new Error('Reversal exceeds the unreversed amount of the original payment.'); error.code = 'INVALID_FINANCIAL_VALUE'; throw error; }
+        const bookingRef = firestore.collection('bookings').doc(bookingId);
+        const bookingSnap = await transaction.get(bookingRef);
+        if (!bookingSnap.exists) { const error: any = new Error('Booking not found.'); error.code = 'RECORD_NOT_FOUND'; throw error; }
+        const booking = bookingSnap.data() as Booking;
+        if (Number(booking.refundAmount || 0) > 0) { const error: any = new Error('Payment reversals are disabled for bookings with refunds because the original refund has not been allocated to a specific payment event.'); error.code = 'INVALID_FINANCIAL_VALUE'; throw error; }
+        if (amount > Number(booking.totalPaid || 0) + 0.000001) { const error: any = new Error('Reversal cannot exceed the booking net amount currently received.'); error.code = 'INVALID_FINANCIAL_VALUE'; throw error; }
+        const componentField = original.component === 'deposit' ? 'depositAmount' : original.component === 'additional_payment' ? 'additionalPayment' : 'finalPayment';
+        const componentValue = Number(booking[componentField] || 0);
+        if (amount > componentValue + 0.000001) { const error: any = new Error('Booking component balance is lower than the requested reversal.'); error.code = 'INVALID_FINANCIAL_VALUE'; throw error; }
+        const gross = Number(booking.depositAmount || 0) + Number(booking.additionalPayment || 0) + Number(booking.finalPayment || 0);
+        const refunded = Number(booking.refundAmount || 0);
+        const nextGross = Math.max(0, Math.round((gross - amount + Number.EPSILON) * 100) / 100);
+        const totalPaid = Math.max(0, Math.round((nextGross - refunded + Number.EPSILON) * 100) / 100);
+        const clientRef = booking.clientId ? firestore.collection('clients').doc(booking.clientId) : null;
+        const clientSnap = clientRef ? await transaction.get(clientRef) : null;
+        if (clientRef && !clientSnap?.exists) { const error: any = new Error('Associated client record is missing; reversal was not recorded.'); error.code = 'RECORD_NOT_FOUND'; throw error; }
+        const event: FinancialEvent = {
+          id, bookingId, bookingReference: booking.bookingReference, clientId: booking.clientId,
+          clientName: booking.clientName, serviceTitle: booking.serviceTitle,
+          eventType: 'payment_reversal', component: original.component, amount, currency: 'GHS',
+          eventDate: input.eventDate, recordedAt: now, paymentMethod: 'System Adjustment',
+          notes: input.reason.trim(), actor: adminUsername, idempotencyKey: input.idempotencyKey,
+          relatedEventId: input.relatedEventId
+        };
+        const audit = this.buildAuditLog('Payment Reversed', adminUsername, 'finance', id,
+          'Reversed GH₵' + amount.toFixed(2) + ' from payment event ' + input.relatedEventId + ': ' + input.reason.trim());
+        transaction.set(reversalRef, sanitizeForFirestore(event));
+        transaction.update(bookingRef, {
+          [componentField]: Math.round((componentValue - amount + Number.EPSILON) * 100) / 100,
+          totalPaid,
+          flaggedOverpayment: Number(booking.quoteAmount || 0) > 0 && totalPaid > Number(booking.quoteAmount || 0),
+          paymentStatus: derivePaymentStatus(Number(booking.quoteAmount || 0), nextGross, refunded, original.component === 'deposit' ? Math.max(0, Number(booking.depositAmount || 0) - amount) : Number(booking.depositAmount || 0)),
+          updatedAt: now
+        });
+        if (clientRef && clientSnap) transaction.update(clientRef, {
+          totalRevenue: Math.max(0, Math.round((Number(clientSnap.data()?.totalRevenue || 0) - amount + Number.EPSILON) * 100) / 100),
+          updatedAt: now
+        });
+        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+        return event;
+      });
+    }
+    const reversalRef = db.collection('financialEvents').doc(id);
+    const existing = await reversalRef.get();
+    if (existing.exists) return existing.data() as FinancialEvent;
+    const originalSnap = await db.collection('financialEvents').doc(input.relatedEventId).get();
+    if (!originalSnap.exists) { const error: any = new Error('Original payment event was not found.'); error.code = 'RECORD_NOT_FOUND'; throw error; }
+    const original = originalSnap.data() as FinancialEvent;
+    if (original.eventType !== 'payment' || original.bookingId !== bookingId) { const error: any = new Error('Only a payment event belonging to this booking can be reversed.'); error.code = 'INVALID_FINANCIAL_VALUE'; throw error; }
+    const prior = await db.collection('financialEvents').get();
+    const alreadyReversed = prior.docs.map((doc: any) => doc.data() as FinancialEvent)
+      .filter((event: FinancialEvent) => event.eventType === 'payment_reversal' && event.relatedEventId === input.relatedEventId)
+      .reduce((sum: number, event: FinancialEvent) => sum + Number(event.amount || 0), 0);
+    const available = Math.max(0, Number(original.amount || 0) - alreadyReversed);
+    if (amount > available + 0.000001) { const error: any = new Error('Reversal exceeds the unreversed amount of the original payment.'); error.code = 'INVALID_FINANCIAL_VALUE'; throw error; }
+    const bookingRef = db.collection('bookings').doc(bookingId);
+    const bookingSnap = await bookingRef.get();
+    if (!bookingSnap.exists) { const error: any = new Error('Booking not found.'); error.code = 'RECORD_NOT_FOUND'; throw error; }
+    const booking = bookingSnap.data() as Booking;
+    if (Number(booking.refundAmount || 0) > 0) { const error: any = new Error('Payment reversals are disabled for bookings with refunds because the original refund has not been allocated to a specific payment event.'); error.code = 'INVALID_FINANCIAL_VALUE'; throw error; }
+    if (amount > Number(booking.totalPaid || 0) + 0.000001) { const error: any = new Error('Reversal cannot exceed the booking net amount currently received.'); error.code = 'INVALID_FINANCIAL_VALUE'; throw error; }
+    const componentField = original.component === 'deposit' ? 'depositAmount' : original.component === 'additional_payment' ? 'additionalPayment' : 'finalPayment';
+    const componentValue = Number(booking[componentField] || 0);
+    if (amount > componentValue + 0.000001) { const error: any = new Error('Booking component balance is lower than the requested reversal.'); error.code = 'INVALID_FINANCIAL_VALUE'; throw error; }
+    const gross = Number(booking.depositAmount || 0) + Number(booking.additionalPayment || 0) + Number(booking.finalPayment || 0);
+    const refunded = Number(booking.refundAmount || 0);
+    const nextGross = Math.max(0, Math.round((gross - amount + Number.EPSILON) * 100) / 100);
+    const totalPaid = Math.max(0, Math.round((nextGross - refunded + Number.EPSILON) * 100) / 100);
+    const event: FinancialEvent = { id, bookingId, bookingReference: booking.bookingReference, clientId: booking.clientId, clientName: booking.clientName, serviceTitle: booking.serviceTitle, eventType: 'payment_reversal', component: original.component, amount, currency: 'GHS', eventDate: input.eventDate, recordedAt: now, paymentMethod: 'System Adjustment', notes: input.reason.trim(), actor: adminUsername, idempotencyKey: input.idempotencyKey, relatedEventId: input.relatedEventId };
+    await reversalRef.set(sanitizeForFirestore(event));
+    await bookingRef.update({
+      [componentField]: Math.round((componentValue - amount + Number.EPSILON) * 100) / 100,
+      totalPaid, flaggedOverpayment: Number(booking.quoteAmount || 0) > 0 && totalPaid > Number(booking.quoteAmount || 0),
+      paymentStatus: derivePaymentStatus(Number(booking.quoteAmount || 0), nextGross, refunded, original.component === 'deposit' ? Math.max(0, Number(booking.depositAmount || 0) - amount) : Number(booking.depositAmount || 0)),
+      updatedAt: now
+    });
+    if (booking.clientId) {
+      const clientRef = db.collection('clients').doc(booking.clientId);
+      const clientSnap = await clientRef.get();
+      if (!clientSnap.exists) { const error: any = new Error('Associated client record is missing; reversal was not recorded.'); error.code = 'RECORD_NOT_FOUND'; throw error; }
+      await clientRef.update({ totalRevenue: Math.max(0, Math.round((Number(clientSnap.data()?.totalRevenue || 0) - amount + Number.EPSILON) * 100) / 100), updatedAt: now });
+    }
+    await this.addAuditLog('Payment Reversed', adminUsername, 'finance', id, 'Reversed GH₵' + amount.toFixed(2) + ' from payment event ' + input.relatedEventId + ': ' + input.reason.trim());
+    return event;
+  }
+
+  public async getFinancialEvents(): Promise<FinancialEvent[]> {
+    const snaps = await this.getDB().collection('financialEvents').get();
+    return snaps.docs.map((doc: any) => doc.data() as FinancialEvent)
+      .sort((a, b) => String(b.recordedAt).localeCompare(String(a.recordedAt)));
+  }
+
   public async updateBooking(id: string, updates: Partial<Booking>, adminUsername: string): Promise<Booking | null> {
+    const protectedFinancialFields = ['depositAmount', 'additionalPayment', 'finalPayment', 'refundAmount', 'totalPaid', 'paymentStatus'];
+    if (protectedFinancialFields.some(field => Object.prototype.hasOwnProperty.call(updates, field))) {
+      const error: any = new Error('Payment and refund history can only be changed by recording an immutable financial event.');
+      error.code = 'FINANCIAL_RECORD_LOCKED';
+      throw error;
+    }
     const editableUpdates: Partial<Booking> = {};
     const editableFields: Array<keyof Booking> = [
       'serviceId', 'serviceTitle', 'date', 'time', 'location',
       'quoteAmount', 'originalAmount', 'originalCurrency', 'exchangeRate',
-      'rateType', 'convertedAt', 'depositAmount', 'additionalPayment',
-      'finalPayment', 'refundAmount', 'bookingStatus', 'notes'
+      'rateType', 'convertedAt', 'bookingStatus', 'notes'
     ];
     for (const field of editableFields) {
       if (Object.prototype.hasOwnProperty.call(updates, field)) {
@@ -2232,20 +2571,31 @@ export class Database {
     if (!clientSnap.exists) return null;
 
     const client = clientSnap.data() as Client;
-    const [inqSnaps, bkSnaps] = await Promise.all([
-      db.collection('inquiries').get(),
-      db.collection('bookings').get()
-    ]);
-
+    // Query by the indexed clientId field rather than loading every CRM
+    // record and filtering in application memory. This keeps client detail
+    // reads proportional to this client's own history.
+    // Use native Firestore queries when durable storage is connected. The
+    // guarded preview adapter intentionally exposes only basic collection reads,
+    // so its local fallback filters the adapter snapshot instead of calling
+    // unsupported query methods. Production Firestore remains indexed/server-side.
+    const [inqSnaps, bkSnaps] = await Promise.all(
+      ['inquiries', 'bookings'].map(async (collectionName) => {
+        if (this.firestore && this.firestoreAvailable) {
+          return this.firestore.collection(collectionName).where('clientId', '==', id).get();
+        }
+        const snapshot = await db.collection(collectionName).get();
+        return {
+          docs: snapshot.docs.filter((doc: any) => doc.data()?.clientId === id)
+        };
+      })
+    );
     const inquiries = inqSnaps.docs
-      .map(d => d.data() as Inquiry)
-      .filter(i => i.clientId === id)
-      .sort((a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime());
+      .map((d: any) => d.data() as Inquiry)
+      .sort((a: Inquiry, b: Inquiry) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime());
 
     const bookings = bkSnaps.docs
-      .map(d => d.data() as Booking)
-      .filter(b => b.clientId === id)
-      .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+      .map((d: any) => d.data() as Booking)
+      .sort((a: Booking, b: Booking) => new Date(b.date).getTime() - new Date(a.date).getTime());
 
     return { client, inquiries, bookings };
   }
@@ -2939,27 +3289,29 @@ export class Database {
     paymentMethod?: string;
   }): Promise<Expense[]> {
     const db = this.getDB();
-    const snaps = await db.collection('expenses').get();
-    let list = snaps.docs.map(d => d.data() as Expense);
-
+    const [expenseSnaps, adjustmentSnaps] = await Promise.all([
+      db.collection('expenses').get(),
+      db.collection('expenseAdjustments').get()
+    ]);
+    const adjustments = adjustmentSnaps.docs.map((doc: any) => doc.data() as ExpenseAdjustment);
+    let list = expenseSnaps.docs.map((doc: any) => {
+      const expense = doc.data() as Expense;
+      const related = adjustments.filter(item => item.expenseId === expense.id);
+      return {
+        ...expense,
+        adjustedAmount: Math.round((Number(expense.amount || 0) + related.reduce((sum, item) => sum + Number(item.amount || 0), 0) + Number.EPSILON) * 100) / 100,
+        adjustmentCount: related.length
+      };
+    });
     if (filter) {
-      if (filter.category && filter.category !== 'all') {
-        list = list.filter(e => e.category.toLowerCase() === filter.category!.toLowerCase());
-      }
-      if (filter.paymentMethod && filter.paymentMethod !== 'all') {
-        list = list.filter(e => e.paymentMethod.toLowerCase() === filter.paymentMethod!.toLowerCase());
-      }
+      if (filter.category && filter.category !== 'all') list = list.filter(e => e.category.toLowerCase() === filter.category!.toLowerCase());
+      if (filter.paymentMethod && filter.paymentMethod !== 'all') list = list.filter(e => e.paymentMethod.toLowerCase() === filter.paymentMethod!.toLowerCase());
       if (filter.search) {
         const q = filter.search.toLowerCase().trim();
-        list = list.filter(e =>
-          (e.description && e.description.toLowerCase().includes(q)) ||
-          (e.category && e.category.toLowerCase().includes(q)) ||
-          (e.notes && e.notes.toLowerCase().includes(q)) ||
-          (e.receiptRef && e.receiptRef.toLowerCase().includes(q)) ||
-          (e.paymentMethod && e.paymentMethod.toLowerCase().includes(q))
-        );
+        list = list.filter(e => (e.description && e.description.toLowerCase().includes(q)) ||
+          (e.category && e.category.toLowerCase().includes(q)) || (e.notes && e.notes.toLowerCase().includes(q)) ||
+          (e.receiptRef && e.receiptRef.toLowerCase().includes(q)) || (e.paymentMethod && e.paymentMethod.toLowerCase().includes(q)));
       }
-
       let filterStart = filter.startDate;
       let filterEnd = filter.endDate;
       if (filter.timeRange && !filterStart && !filterEnd) {
@@ -2967,22 +3319,25 @@ export class Database {
         filterStart = resolved.startDate;
         filterEnd = resolved.endDate;
       }
-
-      if (filterStart || filterEnd) {
-        list = list.filter(e => {
-          const eDate = e.date || (e.createdAt ? e.createdAt.split('T')[0] : '');
-          return isDateInRange(eDate, filterStart, filterEnd);
-        });
-      }
+      if (filterStart || filterEnd) list = list.filter(e => isDateInRange(e.date || e.createdAt?.split('T')[0] || '', filterStart, filterEnd));
     }
-
     return list.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
   }
 
   public async getExpenseById(id: string): Promise<Expense | null> {
     const db = this.getDB();
-    const snap = await db.collection('expenses').doc(id).get();
-    return snap.exists ? (snap.data() as Expense) : null;
+    const [expenseSnap, adjustmentSnaps] = await Promise.all([
+      db.collection('expenses').doc(id).get(),
+      db.collection('expenseAdjustments').get()
+    ]);
+    if (!expenseSnap.exists) return null;
+    const expense = expenseSnap.data() as Expense;
+    const related = adjustmentSnaps.docs.map((doc: any) => doc.data() as ExpenseAdjustment).filter(item => item.expenseId === id);
+    return {
+      ...expense,
+      adjustedAmount: Math.round((Number(expense.amount || 0) + related.reduce((sum, item) => sum + Number(item.amount || 0), 0) + Number.EPSILON) * 100) / 100,
+      adjustmentCount: related.length
+    };
   }
 
   public async createExpense(
@@ -3028,6 +3383,7 @@ export class Database {
           'Recorded expense of GH₵' + amt.toFixed(2) + ' (' + expense.category + ': ' + expense.description + ')'
         );
         transaction.set(firestore.collection('expenses').doc(id), sanitizeForFirestore(expense));
+        transaction.set(firestore.collection('expenseBalances').doc(id), sanitizeForFirestore({ expenseId: id, currentAmount: amt, updatedAt: now }));
         transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
       });
       return expense;
@@ -3050,6 +3406,7 @@ export class Database {
     };
 
     await db.collection('expenses').doc(id).set(sanitizeForFirestore(expense));
+    await db.collection('expenseBalances').doc(id).set(sanitizeForFirestore({ expenseId: id, currentAmount: amt, updatedAt: expense.updatedAt }));
     await this.addAuditLog(
       'Expense Created',
       adminUsername,
@@ -3061,224 +3418,194 @@ export class Database {
     return expense;
   }
 
-  public async updateExpense(id: string, updates: Partial<Expense>, adminUsername: string): Promise<Expense | null> {
-    if (isStrictStorageMode()) {
+  public async createExpenseAdjustment(
+    expenseId: string,
+    input: { amount: number; date: string; reason: string; paymentMethod: string; reference?: string; notes?: string; idempotencyKey: string },
+    adminUsername: string
+  ): Promise<ExpenseAdjustment> {
+    const amount = Math.round(Number(input.amount) * 100) / 100;
+    if (!Number.isFinite(amount) || amount === 0 || !isValidDateOnly(input.date) ||
+      !String(input.reason || '').trim() || String(input.reason).length > 500 ||
+      !['Mobile Money', 'Bank Transfer', 'Cash', 'Credit/Debit Card', 'Other'].includes(input.paymentMethod) ||
+      String(input.idempotencyKey || '').trim().length < 8 || String(input.idempotencyKey || '').length > 128 ||
+      String(input.reference || '').length > 120 || String(input.notes || '').length > 500) {
+      const error: any = new Error('A non-zero adjustment, valid date, reason, payment method and idempotency key are required.');
+      error.code = 'INVALID_FINANCIAL_VALUE';
+      throw error;
+    }
+    const id = 'exa_' + crypto.createHash('sha256').update(expenseId + ':' + input.idempotencyKey).digest('hex').slice(0, 40);
+    const now = new Date().toISOString();
+    const db = this.getDB();
+    if (isStrictStorageMode() || (this.firestore !== null && this.firestoreAvailable)) {
       return this.runProductionTransaction(async (transaction, firestore) => {
-        const ref = firestore.collection('expenses').doc(id);
-        const snap = await transaction.get(ref);
-        if (!snap.exists) return null;
-        const expense = snap.data() as Expense;
-        if (updates.amount !== undefined) expense.amount = roundNonNegativeMoney(updates.amount, 'Expense amount');
-        if (updates.date !== undefined) {
-          if (!isValidDateOnly(updates.date)) {
-            const error: any = new Error('Expense date must use YYYY-MM-DD format.');
-            error.code = 'INVALID_FINANCIAL_VALUE';
-            throw error;
-          }
-          expense.date = updates.date;
+        const adjustmentRef = firestore.collection('expenseAdjustments').doc(id);
+        const existing = await transaction.get(adjustmentRef);
+        if (existing.exists) return existing.data() as ExpenseAdjustment;
+        const expenseRef = firestore.collection('expenses').doc(expenseId);
+        const expenseSnap = await transaction.get(expenseRef);
+        if (!expenseSnap.exists) { const error: any = new Error('Expense not found.'); error.code = 'RECORD_NOT_FOUND'; throw error; }
+        const balanceRef = firestore.collection('expenseBalances').doc(expenseId);
+        const balanceSnap = await transaction.get(balanceRef);
+        let current: number;
+        if (balanceSnap.exists) {
+          current = Number(balanceSnap.data()?.currentAmount ?? expenseSnap.data()?.amount ?? 0);
+        } else {
+          const adjustmentSnaps = await transaction.get(firestore.collection('expenseAdjustments').where('expenseId', '==', expenseId));
+          current = Number(expenseSnap.data()?.amount || 0) + adjustmentSnaps.docs.reduce((sum: number, doc: any) => sum + Number(doc.data().amount || 0), 0);
         }
-        if (updates.category !== undefined) expense.category = String(updates.category);
-        if (updates.description !== undefined) expense.description = String(updates.description).trim();
-        if (updates.paymentMethod !== undefined) expense.paymentMethod = String(updates.paymentMethod);
-        if (updates.receiptRef !== undefined) expense.receiptRef = updates.receiptRef ? String(updates.receiptRef).trim() : undefined;
-        if (updates.notes !== undefined) expense.notes = updates.notes ? String(updates.notes).trim() : undefined;
-        if (expense.amount <= 0 || !expense.description) {
-          const error: any = new Error('Expense amount must be greater than zero and description is required.');
-          error.code = 'INVALID_FINANCIAL_VALUE';
-          throw error;
-        }
-        expense.updatedAt = new Date().toISOString();
-        const audit = this.buildAuditLog('Expense Updated', adminUsername, 'expense', expense.id,
-          'Updated expense ' + expense.id + ' (GH₵' + expense.amount.toFixed(2) + ' - ' + expense.category + ')');
-        transaction.set(ref, sanitizeForFirestore(expense));
+        const corrected = Math.round((current + amount + Number.EPSILON) * 100) / 100;
+        if (corrected < 0) { const error: any = new Error('Expense adjustments cannot reduce the expense below GH₵0.00.'); error.code = 'INVALID_FINANCIAL_VALUE'; throw error; }
+        const adjustment: ExpenseAdjustment = { id, expenseId, amount, date: input.date, reason: input.reason.trim(), paymentMethod: input.paymentMethod as any, reference: input.reference?.trim() || undefined, notes: input.notes?.trim() || undefined, recordedAt: now, actor: adminUsername, idempotencyKey: input.idempotencyKey };
+        const audit = this.buildAuditLog('Expense Adjusted', adminUsername, 'expense', expenseId, 'Recorded expense adjustment of GH₵' + amount.toFixed(2) + ': ' + adjustment.reason);
+        transaction.set(adjustmentRef, sanitizeForFirestore(adjustment));
+        transaction.set(balanceRef, sanitizeForFirestore({ expenseId, currentAmount: corrected, updatedAt: now }));
         transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
-        return expense;
+        return adjustment;
       });
     }
-
-    const db = this.getDB();
-    const ref = db.collection('expenses').doc(id);
-    const snap = await ref.get();
-    if (!snap.exists) return null;
-
-    const expense = snap.data() as Expense;
-
-    if (updates.amount !== undefined) {
-      expense.amount = roundNonNegativeMoney(updates.amount, 'Expense amount');
-      if (expense.amount <= 0) {
-        const error: any = new Error('Expense amount must be greater than zero.');
-        error.code = 'INVALID_FINANCIAL_VALUE';
-        throw error;
-      }
+    const adjustmentRef = db.collection('expenseAdjustments').doc(id);
+    const existing = await adjustmentRef.get();
+    if (existing.exists) return existing.data() as ExpenseAdjustment;
+    const expense = await db.collection('expenses').doc(expenseId).get();
+    if (!expense.exists) { const error: any = new Error('Expense not found.'); error.code = 'RECORD_NOT_FOUND'; throw error; }
+    const balanceRef = db.collection('expenseBalances').doc(expenseId);
+    const balanceSnap = await balanceRef.get();
+    let current: number;
+    if (balanceSnap.exists) {
+      current = Number(balanceSnap.data()?.currentAmount ?? expense.data()?.amount ?? 0);
+    } else {
+      const prior = await db.collection('expenseAdjustments').get();
+      current = Number(expense.data()?.amount || 0) + prior.docs
+        .map((doc: any) => doc.data() as ExpenseAdjustment)
+        .filter((item: ExpenseAdjustment) => item.expenseId === expenseId)
+        .reduce((sum: number, item: ExpenseAdjustment) => sum + Number(item.amount || 0), 0);
     }
-    if (updates.date !== undefined) {
-      if (!isValidDateOnly(updates.date)) {
-        const error: any = new Error('Expense date must be a valid YYYY-MM-DD date.');
-        error.code = 'INVALID_FINANCIAL_VALUE';
-        throw error;
-      }
-      expense.date = updates.date;
-    }
-    if (updates.category) expense.category = updates.category;
-    if (updates.description !== undefined) expense.description = updates.description.trim();
-    if (updates.paymentMethod) expense.paymentMethod = updates.paymentMethod;
-    if (updates.receiptRef !== undefined) expense.receiptRef = updates.receiptRef ? updates.receiptRef.trim() : undefined;
-    if (updates.notes !== undefined) expense.notes = updates.notes ? updates.notes.trim() : undefined;
-
-    expense.updatedAt = new Date().toISOString();
-
-    await ref.set(sanitizeForFirestore(expense));
-    await this.addAuditLog(
-      'Expense Updated',
-      adminUsername,
-      'expense',
-      expense.id,
-      `Updated expense ${expense.id} (GH₵${expense.amount.toFixed(2)} - ${expense.category})`
-    );
-
-    return expense;
+    const corrected = Math.round((current + amount + Number.EPSILON) * 100) / 100;
+    if (corrected < 0) { const error: any = new Error('Expense adjustments cannot reduce the expense below GH₵0.00.'); error.code = 'INVALID_FINANCIAL_VALUE'; throw error; }
+    const adjustment: ExpenseAdjustment = { id, expenseId, amount, date: input.date, reason: input.reason.trim(), paymentMethod: input.paymentMethod as any, reference: input.reference?.trim() || undefined, notes: input.notes?.trim() || undefined, recordedAt: now, actor: adminUsername, idempotencyKey: input.idempotencyKey };
+    await adjustmentRef.set(sanitizeForFirestore(adjustment));
+    await balanceRef.set(sanitizeForFirestore({ expenseId, currentAmount: corrected, updatedAt: now }));
+    await this.addAuditLog('Expense Adjusted', adminUsername, 'expense', expenseId, 'Recorded expense adjustment of GH₵' + amount.toFixed(2) + ': ' + adjustment.reason);
+    return adjustment;
   }
 
-  public async deleteExpense(id: string, adminUsername: string): Promise<boolean> {
-    if (isStrictStorageMode()) {
-      return this.runProductionTransaction(async (transaction, firestore) => {
-        const ref = firestore.collection('expenses').doc(id);
-        const snap = await transaction.get(ref);
-        if (!snap.exists) return false;
-        const removed = snap.data() as Expense;
-        const audit = this.buildAuditLog('Expense Deleted', adminUsername, 'expense', id,
-          'Deleted expense of GH₵' + Number(removed.amount || 0).toFixed(2) + ' (' + removed.category + ': ' + removed.description + ')');
-        transaction.delete(ref);
-        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
-        return true;
-      });
-    }
+  public async getExpenseAdjustments(): Promise<ExpenseAdjustment[]> {
+    const snaps = await this.getDB().collection('expenseAdjustments').get();
+    return snaps.docs.map((doc: any) => doc.data() as ExpenseAdjustment)
+      .sort((a, b) => String(b.date).localeCompare(String(a.date)));
+  }
 
-    const db = this.getDB();
-    const ref = db.collection('expenses').doc(id);
-    const snap = await ref.get();
-    if (!snap.exists) return false;
+  public async updateExpense(_id: string, _updates: Partial<Expense>, _adminUsername: string): Promise<Expense | null> {
+    const error: any = new Error('Expense records are immutable. Record a separate correcting entry instead of editing history.');
+    error.code = 'FINANCIAL_RECORD_LOCKED';
+    throw error;
+  }
 
-    const removed = snap.data() as Expense;
-    await ref.delete();
-    await this.addAuditLog(
-      'Expense Deleted',
-      adminUsername,
-      'expense',
-      id,
-      `Deleted expense of GH₵${removed.amount.toFixed(2)} (${removed.category}: ${removed.description})`
-    );
-
-    return true;
+  public async deleteExpense(_id: string, _adminUsername: string): Promise<boolean> {
+    const error: any = new Error('Expense records cannot be deleted. Preserve the original record and use a correcting entry.');
+    error.code = 'FINANCIAL_RECORD_LOCKED';
+    throw error;
   }
 
   // ==================== FINANCIAL CALCULATIONS & ANALYTICS ====================
   public async getFinanceOverview(timeRange: string = 'all', customStart?: string, customEnd?: string): Promise<FinanceOverviewStats> {
     const db = this.getDB();
-    const [bkSnaps, expSnaps] = await Promise.all([
+    const [bookingSnaps, expenseSnaps, eventSnaps, adjustmentSnaps] = await Promise.all([
       db.collection('bookings').get(),
-      db.collection('expenses').get()
+      db.collection('expenses').get(),
+      db.collection('financialEvents').get(),
+      db.collection('expenseAdjustments').get()
     ]);
-
-    const allBookings = bkSnaps.docs.map(d => d.data() as Booking);
-    const allExpenses = expSnaps.docs.map(d => d.data() as Expense);
-
+    const bookings = bookingSnaps.docs.map((doc: any) => doc.data() as Booking);
+    const expenses = expenseSnaps.docs.map((doc: any) => doc.data() as Expense);
+    const events = eventSnaps.docs.map((doc: any) => doc.data() as FinancialEvent);
+    const expenseAdjustments = adjustmentSnaps.docs.map((doc: any) => doc.data() as ExpenseAdjustment);
+    const eventsByBooking = new Set(events.map(event => event.bookingId).filter(Boolean));
     const { startDate, endDate } = resolveDateFilter(timeRange, customStart, customEnd);
+    const isAllTime = !startDate && !endDate;
     const now = new Date();
-    const currentYear = now.getFullYear();
-    const currentMonth = now.getMonth();
-    const currentMonthKey = `${currentYear}-${String(currentMonth + 1).padStart(2, '0')}`;
-    const currentYearKey = `${currentYear}`;
+    const monthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const yearKey = String(now.getFullYear());
 
-    let totalRevenue = 0;
-    let revenueThisMonth = 0;
-    let revenueThisYear = 0;
-    let depositRevenue = 0;
-    let finalPaymentRevenue = 0;
-    let additionalPaymentRevenue = 0;
-    let refundedTotal = 0;
-    let outstandingPayments = 0;
-    let paidBookingsCount = 0;
-    let totalBookingsCount = 0;
+    let totalRevenue = 0, revenueThisMonth = 0, revenueThisYear = 0;
+    let depositRevenue = 0, finalPaymentRevenue = 0, additionalPaymentRevenue = 0, refundedTotal = 0;
+    let outstandingPayments = 0, paidBookingsCount = 0, totalBookingsCount = 0;
 
-    for (const b of allBookings) {
-      const isCancelled = b.bookingStatus === 'Cancelled';
-      const quote = Number(b.quoteAmount || 0);
-      const paid = Number(b.totalPaid || 0);
-      const deposit = Number(b.depositAmount || 0);
-      const finalP = Number(b.finalPayment || 0);
-      const additional = Number(b.additionalPayment || 0);
-      const refund = Number(b.refundAmount || 0);
-      const bookingDateStr = b.date || (b.createdAt ? b.createdAt.split('T')[0] : '');
-
-      // Secondary calendar comparisons (always current month & current year lifetime metrics)
-      if (!isCancelled || paid > 0) {
-        if (bookingDateStr.startsWith(currentMonthKey)) {
-          revenueThisMonth += paid;
-        }
-        if (bookingDateStr.startsWith(currentYearKey)) {
-          revenueThisYear += paid;
-        }
-      }
-
-      // Check if within selected date filter
-      const inRange = isDateInRange(bookingDateStr, startDate, endDate);
-      if (!inRange) continue;
-
-      if (isCancelled) {
-        if (paid > 0) {
-          totalRevenue += paid;
-          depositRevenue += deposit;
-          finalPaymentRevenue += finalP;
-          additionalPaymentRevenue += additional;
-          refundedTotal += refund;
-        } else if (refund > 0) {
-          depositRevenue += deposit;
-          finalPaymentRevenue += finalP;
-          additionalPaymentRevenue += additional;
-          refundedTotal += refund;
+    for (const event of events) {
+      if (!['payment', 'refund', 'payment_reversal', 'opening_balance'].includes(event.eventType)) continue;
+      const amount = Number(event.amount || 0);
+      const date = event.eventDate || '';
+      const inRange = Boolean(date) && isDateInRange(date, startDate, endDate);
+      if (event.eventType === 'opening_balance') {
+        if (isAllTime) {
+          totalRevenue += amount;
+          if (event.component === 'deposit') depositRevenue += amount;
+          else if (event.component === 'final_payment') finalPaymentRevenue += amount;
+          else additionalPaymentRevenue += amount;
         }
         continue;
       }
+      const sign = event.eventType === 'refund' || event.eventType === 'payment_reversal' ? -1 : 1;
+      if (inRange || isAllTime) totalRevenue += sign * amount;
+      if (event.eventType === 'refund') {
+        if (inRange || isAllTime) refundedTotal += amount;
+      } else if (inRange || isAllTime) {
+        const componentAmount = sign * amount;
+        if (event.component === 'deposit') depositRevenue += componentAmount;
+        else if (event.component === 'final_payment') finalPaymentRevenue += componentAmount;
+        else additionalPaymentRevenue += componentAmount;
+      }
+      if (date.startsWith(monthKey)) revenueThisMonth += sign * amount;
+      if (date.startsWith(yearKey)) revenueThisYear += sign * amount;
+    }
 
-      // Active / Non-cancelled bookings
+    // Legacy aggregates have no trustworthy payment timestamps. Include them
+    // in all-time totals only; never assign them to a reporting month or date.
+    for (const booking of bookings) {
+      if (eventsByBooking.has(booking.id)) continue;
+      const grossDeposit = Number(booking.depositAmount || 0);
+      const grossAdditional = Number(booking.additionalPayment || 0);
+      const grossFinal = Number(booking.finalPayment || 0);
+      const refund = Number(booking.refundAmount || 0);
+      const net = Number(booking.totalPaid ?? Math.max(0, grossDeposit + grossAdditional + grossFinal - refund));
+      if (isAllTime) {
+        totalRevenue += net;
+        depositRevenue += grossDeposit;
+        additionalPaymentRevenue += grossAdditional;
+        finalPaymentRevenue += grossFinal;
+        refundedTotal += refund;
+      }
+    }
+
+
+    for (const booking of bookings) {
+      const bookingDate = booking.date || (booking.createdAt ? booking.createdAt.split('T')[0] : '');
+      if (!isDateInRange(bookingDate, startDate, endDate)) continue;
+      if (booking.bookingStatus === 'Cancelled') continue;
       totalBookingsCount += 1;
-      if (paid > 0) {
-        paidBookingsCount += 1;
-        totalRevenue += paid;
-      }
-
-      depositRevenue += deposit;
-      finalPaymentRevenue += finalP;
-      additionalPaymentRevenue += additional;
-      refundedTotal += refund;
-
-      const outstanding = Math.max(0, quote - paid);
-      outstandingPayments += outstanding;
+      const paid = Number(booking.totalPaid || 0);
+      const quote = Number(booking.quoteAmount || 0);
+      if (paid > 0) paidBookingsCount += 1;
+      outstandingPayments += Math.max(0, quote - paid);
     }
 
-    let totalExpenses = 0;
-    let expensesThisMonth = 0;
-    let expensesThisYear = 0;
-
-    for (const e of allExpenses) {
-      const amt = Number(e.amount || 0);
-      const expenseDateStr = e.date || (e.createdAt ? e.createdAt.split('T')[0] : '');
-
-      // Secondary calendar comparisons
-      if (expenseDateStr.startsWith(currentMonthKey)) {
-        expensesThisMonth += amt;
-      }
-      if (expenseDateStr.startsWith(currentYearKey)) {
-        expensesThisYear += amt;
-      }
-
-      // Check if within selected date filter
-      if (!isDateInRange(expenseDateStr, startDate, endDate)) continue;
-
-      totalExpenses += amt;
+    let totalExpenses = 0, expensesThisMonth = 0, expensesThisYear = 0;
+    for (const expense of expenses) {
+      const amount = Number(expense.amount || 0);
+      const date = expense.date || (expense.createdAt ? expense.createdAt.split('T')[0] : '');
+      if (date.startsWith(monthKey)) expensesThisMonth += amount;
+      if (date.startsWith(yearKey)) expensesThisYear += amount;
+      if (isDateInRange(date, startDate, endDate)) totalExpenses += amount;
+    }
+    for (const adjustment of expenseAdjustments) {
+      const amount = Number(adjustment.amount || 0);
+      if (adjustment.date.startsWith(monthKey)) expensesThisMonth += amount;
+      if (adjustment.date.startsWith(yearKey)) expensesThisYear += amount;
+      if (isDateInRange(adjustment.date, startDate, endDate)) totalExpenses += amount;
     }
 
+    totalRevenue = Math.round(totalRevenue * 100) / 100;
+    totalExpenses = Math.round(totalExpenses * 100) / 100;
     const netIncome = Math.round((totalRevenue - totalExpenses) * 100) / 100;
     const netIncomeThisMonth = Math.round((revenueThisMonth - expensesThisMonth) * 100) / 100;
     const netIncomeThisYear = Math.round((revenueThisYear - expensesThisYear) * 100) / 100;
@@ -3287,10 +3614,10 @@ export class Database {
       : (totalBookingsCount > 0 ? Math.round((totalRevenue / totalBookingsCount) * 100) / 100 : 0);
 
     return {
-      totalRevenue: Math.round(totalRevenue * 100) / 100,
+      totalRevenue,
       revenueThisMonth: Math.round(revenueThisMonth * 100) / 100,
       revenueThisYear: Math.round(revenueThisYear * 100) / 100,
-      totalExpenses: Math.round(totalExpenses * 100) / 100,
+      totalExpenses,
       expensesThisMonth: Math.round(expensesThisMonth * 100) / 100,
       expensesThisYear: Math.round(expensesThisYear * 100) / 100,
       netIncome,
@@ -3309,378 +3636,212 @@ export class Database {
 
   public async getFinanceAnalytics(timeRange: string = 'this_year', customStart?: string, customEnd?: string): Promise<FinanceAnalyticsData> {
     const db = this.getDB();
-    const [bkSnaps, expSnaps] = await Promise.all([
+    const [bookingSnaps, expenseSnaps, eventSnaps, adjustmentSnaps] = await Promise.all([
       db.collection('bookings').get(),
-      db.collection('expenses').get()
+      db.collection('expenses').get(),
+      db.collection('financialEvents').get(),
+      db.collection('expenseAdjustments').get()
     ]);
-
-    const allBookings = bkSnaps.docs.map(d => d.data() as Booking);
-    const allExpenses = expSnaps.docs.map(d => d.data() as Expense);
-
+    const bookings = bookingSnaps.docs.map((doc: any) => doc.data() as Booking);
+    const expenses = expenseSnaps.docs.map((doc: any) => doc.data() as Expense);
+    const events = eventSnaps.docs.map((doc: any) => doc.data() as FinancialEvent);
+    const expenseAdjustments = adjustmentSnaps.docs.map((doc: any) => doc.data() as ExpenseAdjustment);
+    const eventsByBooking = new Set(events.map(event => event.bookingId).filter(Boolean));
     const { startDate, endDate } = resolveDateFilter(timeRange, customStart, customEnd);
-
-    // 1. Monthly Revenue & Expenses (Rolling Last 6 Months)
-    const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const allTime = !startDate && !endDate;
     const now = new Date();
-    const monthlyRevenue: FinanceAnalyticsData['monthlyRevenue'] = [];
+    const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
+    type CashEntry = { booking?: Booking; eventType: 'payment' | 'refund' | 'payment_reversal' | 'opening_balance'; component?: string; amount: number; date: string };
+    const cashEntries: CashEntry[] = [];
+    for (const event of events) {
+      if (!['payment', 'refund', 'payment_reversal', 'opening_balance'].includes(event.eventType)) continue;
+      cashEntries.push({
+        booking: event.bookingId ? bookings.find(item => item.id === event.bookingId) : undefined,
+        eventType: event.eventType as CashEntry['eventType'],
+        component: event.component,
+        amount: Number(event.amount || 0),
+        date: event.eventDate || ''
+      });
+    }
+    // Include untouched legacy booking balances as undated opening balances.
+    // Never assign booking creation dates to historical cash movements.
+    for (const booking of bookings) {
+      if (eventsByBooking.has(booking.id)) continue;
+      for (const item of [
+        { component: 'deposit', amount: Number(booking.depositAmount || 0) },
+        { component: 'additional_payment', amount: Number(booking.additionalPayment || 0) },
+        { component: 'final_payment', amount: Number(booking.finalPayment || 0) }
+      ]) {
+        if (item.amount > 0) cashEntries.push({ booking, eventType: 'opening_balance', component: item.component, amount: item.amount, date: '' });
+      }
+      const legacyRefund = Number(booking.refundAmount || 0);
+      if (legacyRefund > 0) cashEntries.push({ booking, eventType: 'refund', amount: legacyRefund, date: '' });
+    }
+    const inRange = (date: string) => date ? isDateInRange(date, startDate, endDate) : allTime;
+    const datedRevenue = (date: string) => cashEntries
+      .filter(entry => entry.date === date && (entry.eventType === 'payment' || entry.eventType === 'refund' || entry.eventType === 'payment_reversal'))
+      .reduce((sum, entry) => sum + (entry.eventType === 'refund' || entry.eventType === 'payment_reversal' ? -entry.amount : entry.amount), 0);
+    const datedExpenses = (date: string) => expenses
+      .filter(expense => (expense.date || expense.createdAt?.split('T')[0] || '') === date)
+      .reduce((sum, expense) => sum + Number(expense.amount || 0), 0)
+      + expenseAdjustments.filter(item => item.date === date).reduce((sum, item) => sum + Number(item.amount || 0), 0);
+
+    const monthlyRevenue: FinanceAnalyticsData['monthlyRevenue'] = [];
     for (let i = 5; i >= 0; i--) {
       const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-      const y = d.getFullYear();
-      const m = d.getMonth();
-      const monthKey = `${y}-${String(m + 1).padStart(2, '0')}`;
-      const monthLabel = `${monthNames[m]} ${y}`;
-
-      const mRevenue = allBookings
-        .filter(b => b.bookingStatus !== 'Cancelled' || Number(b.totalPaid || 0) > 0)
-        .filter(b => {
-          const bDate = b.date || (b.createdAt ? b.createdAt.split('T')[0] : '');
-          return bDate.startsWith(monthKey);
-        })
-        .reduce((sum, b) => sum + Number(b.totalPaid || 0), 0);
-
-      const mExpenses = allExpenses
-        .filter(e => {
-          const eDate = e.date || (e.createdAt ? e.createdAt.split('T')[0] : '');
-          return eDate.startsWith(monthKey);
-        })
-        .reduce((sum, e) => sum + Number(e.amount || 0), 0);
-
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      const revenue = cashEntries.filter(entry => entry.date.startsWith(key) && (entry.eventType === 'payment' || entry.eventType === 'refund' || entry.eventType === 'payment_reversal'))
+        .reduce((sum, entry) => sum + (entry.eventType === 'refund' || entry.eventType === 'payment_reversal' ? -entry.amount : entry.amount), 0);
+      const monthExpense = expenses.filter(expense => (expense.date || expense.createdAt?.split('T')[0] || '').startsWith(key))
+        .reduce((sum, expense) => sum + Number(expense.amount || 0), 0)
+        + expenseAdjustments.filter(item => item.date.startsWith(key)).reduce((sum, item) => sum + Number(item.amount || 0), 0);
       monthlyRevenue.push({
-        month: monthKey,
-        monthLabel,
-        revenue: Math.round(mRevenue * 100) / 100,
-        expenses: Math.round(mExpenses * 100) / 100,
-        netIncome: Math.round((mRevenue - mExpenses) * 100) / 100
+        month: key, monthLabel: `${monthNames[d.getMonth()]} ${d.getFullYear()}`,
+        revenue: Math.round(revenue * 100) / 100,
+        expenses: Math.round(monthExpense * 100) / 100,
+        netIncome: Math.round((revenue - monthExpense) * 100) / 100
       });
     }
 
-    // 2. Revenue Over Time
     const revenueOverTime: FinanceAnalyticsData['revenueOverTime'] = [];
-
+    const addBucket = (date: string, label: string) => {
+      const revenue = datedRevenue(date);
+      const expense = datedExpenses(date);
+      revenueOverTime.push({
+        date: label, revenue: Math.round(revenue * 100) / 100,
+        expenses: Math.round(expense * 100) / 100,
+        netIncome: Math.round((revenue - expense) * 100) / 100
+      });
+    };
+    const addMonthBucket = (year: number, month: number) => {
+      const key = `${year}-${String(month + 1).padStart(2, '0')}`;
+      const revenue = cashEntries.filter(entry => entry.date.startsWith(key) && (entry.eventType === 'payment' || entry.eventType === 'refund' || entry.eventType === 'payment_reversal'))
+        .reduce((sum, entry) => sum + (entry.eventType === 'refund' || entry.eventType === 'payment_reversal' ? -entry.amount : entry.amount), 0);
+      const expense = expenses.filter(item => (item.date || item.createdAt?.split('T')[0] || '').startsWith(key))
+        .reduce((sum, item) => sum + Number(item.amount || 0), 0)
+        + expenseAdjustments.filter(item => item.date.startsWith(key)).reduce((sum, item) => sum + Number(item.amount || 0), 0);
+      revenueOverTime.push({
+        date: `${monthNames[month]} ${year}`,
+        revenue: Math.round(revenue * 100) / 100,
+        expenses: Math.round(expense * 100) / 100,
+        netIncome: Math.round((revenue - expense) * 100) / 100
+      });
+    };
     if (timeRange === 'this_year') {
-      const year = now.getFullYear();
-      for (let m = 0; m < 12; m++) {
-        const monthKey = `${year}-${String(m + 1).padStart(2, '0')}`;
-        const label = `${monthNames[m]} ${year}`;
-
-        const mRevenue = allBookings
-          .filter(b => b.bookingStatus !== 'Cancelled' || Number(b.totalPaid || 0) > 0)
-          .filter(b => {
-            const bDate = b.date || (b.createdAt ? b.createdAt.split('T')[0] : '');
-            return bDate.startsWith(monthKey);
-          })
-          .reduce((sum, b) => sum + Number(b.totalPaid || 0), 0);
-
-        const mExpenses = allExpenses
-          .filter(e => {
-            const eDate = e.date || (e.createdAt ? e.createdAt.split('T')[0] : '');
-            return eDate.startsWith(monthKey);
-          })
-          .reduce((sum, e) => sum + Number(e.amount || 0), 0);
-
-        revenueOverTime.push({
-          date: label,
-          revenue: Math.round(mRevenue * 100) / 100,
-          expenses: Math.round(mExpenses * 100) / 100,
-          netIncome: Math.round((mRevenue - mExpenses) * 100) / 100
-        });
-      }
+      for (let month = 0; month < 12; month++) addMonthBucket(now.getFullYear(), month);
     } else if (timeRange === 'this_month') {
-      const year = now.getFullYear();
-      const month = now.getMonth();
-      const daysInMonth = new Date(year, month + 1, 0).getDate();
-      for (let day = 1; day <= daysInMonth; day++) {
-        const dayKey = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-        const label = `${monthNames[month]} ${String(day).padStart(2, '0')}`;
-
-        const dayRev = allBookings
-          .filter(b => b.bookingStatus !== 'Cancelled' || Number(b.totalPaid || 0) > 0)
-          .filter(b => {
-            const bDate = b.date || (b.createdAt ? b.createdAt.split('T')[0] : '');
-            return bDate === dayKey;
-          })
-          .reduce((sum, b) => sum + Number(b.totalPaid || 0), 0);
-
-        const dayExp = allExpenses
-          .filter(e => {
-            const eDate = e.date || (e.createdAt ? e.createdAt.split('T')[0] : '');
-            return eDate === dayKey;
-          })
-          .reduce((sum, e) => sum + Number(e.amount || 0), 0);
-
-        revenueOverTime.push({
-          date: label,
-          revenue: Math.round(dayRev * 100) / 100,
-          expenses: Math.round(dayExp * 100) / 100,
-          netIncome: Math.round((dayRev - dayExp) * 100) / 100
-        });
+      const days = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+      for (let day = 1; day <= days; day++) {
+        const key = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+        addBucket(key, `${monthNames[now.getMonth()]} ${String(day).padStart(2, '0')}`);
       }
     } else if (timeRange === 'this_week') {
-      const day = now.getDay();
-      const diffToMonday = (day + 6) % 7;
-      const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - diffToMonday);
+      const offset = (now.getDay() + 6) % 7;
+      const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - offset);
+      const weekdays = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
       for (let i = 0; i < 7; i++) {
         const d = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + i);
-        const y = d.getFullYear();
-        const m = d.getMonth();
-        const dayNum = d.getDate();
-        const dayKey = `${y}-${String(m + 1).padStart(2, '0')}-${String(dayNum).padStart(2, '0')}`;
-        const weekdayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-        const label = `${weekdayNames[d.getDay()]} ${monthNames[m]} ${String(dayNum).padStart(2, '0')}`;
-
-        const dayRev = allBookings
-          .filter(b => b.bookingStatus !== 'Cancelled' || Number(b.totalPaid || 0) > 0)
-          .filter(b => {
-            const bDate = b.date || (b.createdAt ? b.createdAt.split('T')[0] : '');
-            return bDate === dayKey;
-          })
-          .reduce((sum, b) => sum + Number(b.totalPaid || 0), 0);
-
-        const dayExp = allExpenses
-          .filter(e => {
-            const eDate = e.date || (e.createdAt ? e.createdAt.split('T')[0] : '');
-            return eDate === dayKey;
-          })
-          .reduce((sum, e) => sum + Number(e.amount || 0), 0);
-
-        revenueOverTime.push({
-          date: label,
-          revenue: Math.round(dayRev * 100) / 100,
-          expenses: Math.round(dayExp * 100) / 100,
-          netIncome: Math.round((dayRev - dayExp) * 100) / 100
-        });
+        const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        addBucket(key, `${weekdays[d.getDay()]} ${monthNames[d.getMonth()]} ${String(d.getDate()).padStart(2, '0')}`);
       }
     } else if (timeRange === 'today') {
-      const dayKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-      const label = `Today (${monthNames[now.getMonth()]} ${now.getDate()})`;
-
-      const dayRev = allBookings
-        .filter(b => b.bookingStatus !== 'Cancelled' || Number(b.totalPaid || 0) > 0)
-        .filter(b => {
-          const bDate = b.date || (b.createdAt ? b.createdAt.split('T')[0] : '');
-          return bDate === dayKey;
-        })
-        .reduce((sum, b) => sum + Number(b.totalPaid || 0), 0);
-
-      const dayExp = allExpenses
-        .filter(e => {
-          const eDate = e.date || (e.createdAt ? e.createdAt.split('T')[0] : '');
-          return eDate === dayKey;
-        })
-        .reduce((sum, e) => sum + Number(e.amount || 0), 0);
-
-      revenueOverTime.push({
-        date: label,
-        revenue: Math.round(dayRev * 100) / 100,
-        expenses: Math.round(dayExp * 100) / 100,
-        netIncome: Math.round((dayRev - dayExp) * 100) / 100
-      });
-    } else if (timeRange === 'last_3_months') {
-      for (let i = 2; i >= 0; i--) {
-        const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-        const y = d.getFullYear();
-        const m = d.getMonth();
-        const monthKey = `${y}-${String(m + 1).padStart(2, '0')}`;
-        const label = `${monthNames[m]} ${y}`;
-
-        const mRevenue = allBookings
-          .filter(b => b.bookingStatus !== 'Cancelled' || Number(b.totalPaid || 0) > 0)
-          .filter(b => {
-            const bDate = b.date || (b.createdAt ? b.createdAt.split('T')[0] : '');
-            return bDate.startsWith(monthKey);
-          })
-          .reduce((sum, b) => sum + Number(b.totalPaid || 0), 0);
-
-        const mExpenses = allExpenses
-          .filter(e => {
-            const eDate = e.date || (e.createdAt ? e.createdAt.split('T')[0] : '');
-            return eDate.startsWith(monthKey);
-          })
-          .reduce((sum, e) => sum + Number(e.amount || 0), 0);
-
-        revenueOverTime.push({
-          date: label,
-          revenue: Math.round(mRevenue * 100) / 100,
-          expenses: Math.round(mExpenses * 100) / 100,
-          netIncome: Math.round((mRevenue - mExpenses) * 100) / 100
-        });
-      }
+      const key = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+      addBucket(key, `Today (${monthNames[now.getMonth()]} ${now.getDate()})`);
     } else {
-      for (let i = 5; i >= 0; i--) {
+      const count = timeRange === 'last_3_months' ? 3 : 6;
+      for (let i = count - 1; i >= 0; i--) {
         const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-        const y = d.getFullYear();
-        const m = d.getMonth();
-        const monthKey = `${y}-${String(m + 1).padStart(2, '0')}`;
-        const label = `${monthNames[m]} ${y}`;
-
-        const mRevenue = allBookings
-          .filter(b => b.bookingStatus !== 'Cancelled' || Number(b.totalPaid || 0) > 0)
-          .filter(b => {
-            const bDate = b.date || (b.createdAt ? b.createdAt.split('T')[0] : '');
-            return bDate.startsWith(monthKey);
-          })
-          .reduce((sum, b) => sum + Number(b.totalPaid || 0), 0);
-
-        const mExpenses = allExpenses
-          .filter(e => {
-            const eDate = e.date || (e.createdAt ? e.createdAt.split('T')[0] : '');
-            return eDate.startsWith(monthKey);
-          })
-          .reduce((sum, e) => sum + Number(e.amount || 0), 0);
-
-        revenueOverTime.push({
-          date: label,
-          revenue: Math.round(mRevenue * 100) / 100,
-          expenses: Math.round(mExpenses * 100) / 100,
-          netIncome: Math.round((mRevenue - mExpenses) * 100) / 100
-        });
+        addMonthBucket(d.getFullYear(), d.getMonth());
       }
     }
 
-    // 3. Revenue by Service
     const serviceMap: Record<string, { revenue: number; count: number }> = {};
     let totalServiceRevenue = 0;
-
-    for (const b of allBookings) {
-      const isCancelled = b.bookingStatus === 'Cancelled';
-      const paid = Number(b.totalPaid || 0);
-      if (isCancelled && paid === 0) continue;
-
-      const bookingDateStr = b.date || (b.createdAt ? b.createdAt.split('T')[0] : '');
-      if (!isDateInRange(bookingDateStr, startDate, endDate)) continue;
-
-      const srv = b.serviceTitle || 'Editorial Shoot';
-      if (!serviceMap[srv]) {
-        serviceMap[srv] = { revenue: 0, count: 0 };
-      }
-      serviceMap[srv].revenue += paid;
-      if (!isCancelled) {
-        serviceMap[srv].count += 1;
-      }
-      totalServiceRevenue += paid;
+    for (const entry of cashEntries) {
+      if (!inRange(entry.date)) continue;
+      const service = entry.booking?.serviceTitle || 'Legacy / Unlinked Booking';
+      if (!serviceMap[service]) serviceMap[service] = { revenue: 0, count: 0 };
+      serviceMap[service].revenue += entry.eventType === 'refund' || entry.eventType === 'payment_reversal' ? -entry.amount : entry.amount;
+      totalServiceRevenue += entry.eventType === 'refund' || entry.eventType === 'payment_reversal' ? -entry.amount : entry.amount;
     }
-
+    for (const booking of bookings) {
+      const bookingDate = booking.date || booking.createdAt?.split('T')[0] || '';
+      if (booking.bookingStatus !== 'Cancelled' && isDateInRange(bookingDate, startDate, endDate) && Number(booking.totalPaid || 0) > 0) {
+        const service = booking.serviceTitle || 'Editorial Shoot';
+        if (!serviceMap[service]) serviceMap[service] = { revenue: 0, count: 0 };
+        serviceMap[service].count += 1;
+      }
+    }
     const revenueByService: FinanceAnalyticsData['revenueByService'] = Object.entries(serviceMap)
+      .filter(([, data]) => data.revenue !== 0 || data.count > 0)
       .map(([service, data]) => ({
-        service,
-        revenue: Math.round(data.revenue * 100) / 100,
-        count: data.count,
+        service, revenue: Math.round(data.revenue * 100) / 100, count: data.count,
         percentage: totalServiceRevenue > 0 ? Math.round((data.revenue / totalServiceRevenue) * 100) : 0
-      }))
-      .sort((a, b) => b.revenue - a.revenue);
+      })).sort((a, b) => b.revenue - a.revenue);
 
-    // 4. Expenses by Category
     const categoryMap: Record<string, { amount: number; count: number }> = {};
     let totalCatExpense = 0;
-
-    for (const e of allExpenses) {
-      const expenseDateStr = e.date || (e.createdAt ? e.createdAt.split('T')[0] : '');
-      if (!isDateInRange(expenseDateStr, startDate, endDate)) continue;
-
-      const cat = e.category || 'Other';
-      const amt = Number(e.amount || 0);
-      if (!categoryMap[cat]) {
-        categoryMap[cat] = { amount: 0, count: 0 };
-      }
-      categoryMap[cat].amount += amt;
-      categoryMap[cat].count += 1;
-      totalCatExpense += amt;
+    for (const expense of expenses) {
+      const date = expense.date || expense.createdAt?.split('T')[0] || '';
+      if (!isDateInRange(date, startDate, endDate)) continue;
+      const category = expense.category || 'Other';
+      const amount = Number(expense.amount || 0);
+      if (!categoryMap[category]) categoryMap[category] = { amount: 0, count: 0 };
+      categoryMap[category].amount += amount;
+      categoryMap[category].count += 1;
+      totalCatExpense += amount;
     }
-
+    for (const adjustment of expenseAdjustments) {
+      if (!isDateInRange(adjustment.date, startDate, endDate)) continue;
+      const category = expenses.find(item => item.id === adjustment.expenseId)?.category || 'Other';
+      const amount = Number(adjustment.amount || 0);
+      if (!categoryMap[category]) categoryMap[category] = { amount: 0, count: 0 };
+      categoryMap[category].amount += amount;
+      totalCatExpense += amount;
+    }
     const expensesByCategory: FinanceAnalyticsData['expensesByCategory'] = Object.entries(categoryMap)
       .map(([category, data]) => ({
-        category,
-        amount: Math.round(data.amount * 100) / 100,
-        count: data.count,
+        category, amount: Math.round(data.amount * 100) / 100, count: data.count,
         percentage: totalCatExpense > 0 ? Math.round((data.amount / totalCatExpense) * 100) : 0
-      }))
-      .sort((a, b) => b.amount - a.amount);
+      })).sort((a, b) => b.amount - a.amount);
 
-    // 5. Paid vs Outstanding
-    let paidTotal = 0;
-    let paidCount = 0;
-    let outstandingTotal = 0;
-    let outstandingCount = 0;
-
-    for (const b of allBookings) {
-      const isCancelled = b.bookingStatus === 'Cancelled';
-      const quote = Number(b.quoteAmount || 0);
-      const paid = Number(b.totalPaid || 0);
-      if (isCancelled && paid === 0) continue;
-
-      const bookingDateStr = b.date || (b.createdAt ? b.createdAt.split('T')[0] : '');
-      if (!isDateInRange(bookingDateStr, startDate, endDate)) continue;
-
-      paidTotal += paid;
-      if (!isCancelled) {
-        if (paid >= quote && quote > 0) paidCount++;
-        const out = Math.max(0, quote - paid);
-        if (out > 0) {
-          outstandingTotal += out;
-          outstandingCount++;
-        }
-      }
+    let paidTotal = 0, paidCount = 0, outstandingTotal = 0, outstandingCount = 0;
+    for (const entry of cashEntries) {
+      if (inRange(entry.date)) paidTotal += entry.eventType === 'refund' || entry.eventType === 'payment_reversal' ? -entry.amount : entry.amount;
     }
-
+    for (const booking of bookings) {
+      if (booking.bookingStatus === 'Cancelled') continue;
+      const bookingDate = booking.date || booking.createdAt?.split('T')[0] || '';
+      if (!isDateInRange(bookingDate, startDate, endDate)) continue;
+      const quote = Number(booking.quoteAmount || 0);
+      const paid = Number(booking.totalPaid || 0);
+      if (quote > 0 && paid >= quote) paidCount++;
+      const outstanding = Math.max(0, quote - paid);
+      if (outstanding > 0) { outstandingTotal += outstanding; outstandingCount++; }
+    }
     const paidVsOutstanding: FinanceAnalyticsData['paidVsOutstanding'] = [
       { name: 'Paid Collections', value: Math.round(paidTotal * 100) / 100, count: paidCount, color: '#10B981' },
       { name: 'Outstanding Balances', value: Math.round(outstandingTotal * 100) / 100, count: outstandingCount, color: '#F59E0B' }
     ];
 
-    // 6. Income Components
-    let totalDeposits = 0;
-    let totalFinal = 0;
-    let totalAdditional = 0;
-    let refundedTotal = 0;
-
-    for (const b of allBookings) {
-      const isCancelled = b.bookingStatus === 'Cancelled';
-      const paid = Number(b.totalPaid || 0);
-      const refund = Number(b.refundAmount || 0);
-      if (isCancelled && paid === 0 && refund === 0) continue;
-
-      const bookingDateStr = b.date || (b.createdAt ? b.createdAt.split('T')[0] : '');
-      if (!isDateInRange(bookingDateStr, startDate, endDate)) continue;
-
-      // Components are intentionally gross payment amounts. Refunds are exposed
-      // separately so gross components can be reconciled to net collections.
-      totalDeposits += Number(b.depositAmount || 0);
-      totalFinal += Number(b.finalPayment || 0);
-      totalAdditional += Number(b.additionalPayment || 0);
-      refundedTotal += refund;
+    let totalDeposits = 0, totalFinal = 0, totalAdditional = 0, refundedTotal = 0;
+    for (const entry of cashEntries) {
+      if (!inRange(entry.date)) continue;
+      if (entry.eventType === 'refund') refundedTotal += entry.amount;
+      else if (entry.component === 'deposit') totalDeposits += entry.eventType === 'payment_reversal' ? -entry.amount : entry.amount;
+      else if (entry.component === 'final_payment') totalFinal += entry.eventType === 'payment_reversal' ? -entry.amount : entry.amount;
+      else if (entry.component === 'additional_payment') totalAdditional += entry.eventType === 'payment_reversal' ? -entry.amount : entry.amount;
     }
     const totalCollected = totalDeposits + totalFinal + totalAdditional;
-
     const incomeComponents: FinanceAnalyticsData['incomeComponents'] = [
-      {
-        name: 'Deposit Payments',
-        value: Math.round(totalDeposits * 100) / 100,
-        percentage: totalCollected > 0 ? Math.round((totalDeposits / totalCollected) * 100) : 0,
-        color: '#D4AF37'
-      },
-      {
-        name: 'Final Balance Payments',
-        value: Math.round(totalFinal * 100) / 100,
-        percentage: totalCollected > 0 ? Math.round((totalFinal / totalCollected) * 100) : 0,
-        color: '#10B981'
-      },
-      {
-        name: 'Additional Shoot Payments',
-        value: Math.round(totalAdditional * 100) / 100,
-        percentage: totalCollected > 0 ? Math.round((totalAdditional / totalCollected) * 100) : 0,
-        color: '#6366F1'
-      }
+      { name: 'Deposit Payments', value: Math.round(totalDeposits * 100) / 100, percentage: totalCollected > 0 ? Math.round((totalDeposits / totalCollected) * 100) : 0, color: '#D4AF37' },
+      { name: 'Final Balance Payments', value: Math.round(totalFinal * 100) / 100, percentage: totalCollected > 0 ? Math.round((totalFinal / totalCollected) * 100) : 0, color: '#10B981' },
+      { name: 'Additional Shoot Payments', value: Math.round(totalAdditional * 100) / 100, percentage: totalCollected > 0 ? Math.round((totalAdditional / totalCollected) * 100) : 0, color: '#6366F1' }
     ];
-
     return {
-      revenueOverTime,
-      monthlyRevenue,
-      revenueByService,
-      expensesByCategory,
-      paidVsOutstanding,
-      incomeComponents,
-      refundedTotal: Math.round(refundedTotal * 100) / 100
+      revenueOverTime, monthlyRevenue, revenueByService, expensesByCategory,
+      paidVsOutstanding, incomeComponents, refundedTotal: Math.round(refundedTotal * 100) / 100
     };
   }
 
@@ -3694,182 +3855,168 @@ export class Database {
     limit?: number;
   }): Promise<FinancialTransaction[]> {
     const db = this.getDB();
-    const [bkSnaps, expSnaps] = await Promise.all([
-      db.collection('bookings').get(),
-      db.collection('expenses').get()
+    let filterStart = filter?.startDate;
+    let filterEnd = filter?.endDate;
+    if (filter?.timeRange && !filterStart && !filterEnd) {
+      const resolved = resolveDateFilter(filter.timeRange);
+      filterStart = resolved.startDate;
+      filterEnd = resolved.endDate;
+    }
+    const dateFiltered = Boolean(filterStart || filterEnd);
+    const fetchDateDocs = async (collectionName: string, dateField: string) => {
+      if (dateFiltered && this.firestore && this.firestoreAvailable) {
+        let query: any = this.firestore.collection(collectionName);
+        if (filterStart) query = query.where(dateField, '>=', filterStart);
+        if (filterEnd) query = query.where(dateField, '<=', filterEnd);
+        const snapshot = await query.get();
+        return snapshot.docs;
+      }
+      const snapshot = await db.collection(collectionName).get();
+      return dateFiltered
+        ? snapshot.docs.filter((doc: any) => isDateInRange(String(doc.data()?.[dateField] || ''), filterStart, filterEnd))
+        : snapshot.docs;
+    };
+    const [bookingDocs, expenseDocs, eventDocs, adjustmentDocs] = await Promise.all([
+      dateFiltered ? Promise.resolve([] as any[]) : db.collection('bookings').get().then((snapshot: any) => snapshot.docs),
+      fetchDateDocs('expenses', 'date'),
+      fetchDateDocs('financialEvents', 'eventDate'),
+      fetchDateDocs('expenseAdjustments', 'date')
     ]);
-
-    const allBookings = bkSnaps.docs.map(d => d.data() as Booking);
-    const allExpenses = expSnaps.docs.map(d => d.data() as Expense);
-
+    const bookings = bookingDocs.map((doc: any) => doc.data() as Booking);
+    const expenses = expenseDocs.map((doc: any) => doc.data() as Expense);
+    const events = eventDocs.map((doc: any) => doc.data() as FinancialEvent);
+    const expenseAdjustments = adjustmentDocs.map((doc: any) => doc.data() as ExpenseAdjustment);
+    const eventsByBooking = new Set(events.map(event => event.bookingId).filter(Boolean));
     const transactions: FinancialTransaction[] = [];
 
-    // Transform Bookings into Transaction Records
-    for (const b of allBookings) {
-      const isCancelled = b.bookingStatus === 'Cancelled';
-      const quote = Number(b.quoteAmount || 0);
-      const paid = Number(b.totalPaid || 0);
-      const deposit = Number(b.depositAmount || 0);
-      const finalP = Number(b.finalPayment || 0);
-      const additional = Number(b.additionalPayment || 0);
-      const refund = Number(b.refundAmount || 0);
-      const date = b.date || (b.createdAt ? b.createdAt.split('T')[0] : new Date().toISOString().split('T')[0]);
+    // Real payment/refund events are the source of truth. Their event date,
+    // method, reference and actor are never inferred from booking metadata.
+    for (const event of events) {
+      if (!['payment', 'refund', 'payment_reversal', 'opening_balance'].includes(event.eventType)) continue;
+      const booking = event.bookingId ? bookings.find(item => item.id === event.bookingId) : undefined;
+      const isRefund = event.eventType === 'refund';
+      const isReversal = event.eventType === 'payment_reversal';
+      const isOpening = event.eventType === 'opening_balance' || Boolean(event.legacyDateUnknown);
+      const type: FinancialTransaction['type'] = isReversal ? 'adjustment' : isRefund ? 'refund'
+        : event.component === 'deposit' ? 'deposit'
+        : event.component === 'final_payment' ? 'final_payment'
+        : 'additional_payment';
+      transactions.push({
+        id: event.id,
+        date: event.eventDate || '',
+        type,
+        typeLabel: isRefund && isOpening ? 'Legacy refund · date unknown' : isOpening ? 'Legacy opening balance · date unknown' : isReversal ? 'Payment Reversal' : isRefund ? 'Refund' : event.component === 'deposit' ? 'Deposit Payment' : event.component === 'final_payment' ? 'Final Payment' : 'Additional Payment',
+        title: (isRefund ? 'Refund — ' : isReversal ? 'Payment reversal — ' : isOpening ? 'Legacy opening balance — ' : 'Payment — ') + (event.serviceTitle || booking?.serviceTitle || 'Booking'),
+        clientOrPayee: event.clientName || booking?.clientName || event.bookingReference || 'Legacy client',
+        serviceOrCategory: event.serviceTitle || booking?.serviceTitle || 'Booking',
+        amount: isRefund || isReversal ? -Number(event.amount || 0) : Number(event.amount || 0),
+        status: isRefund ? 'Refunded' : (booking?.paymentStatus || 'Paid'),
+        paymentMethod: event.paymentMethod,
+        notes: [
+          event.reference ? 'Reference: ' + event.reference : '',
+          event.notes || '',
+          event.relatedEventId ? 'Original payment event: ' + event.relatedEventId : '',
+          event.legacyDateUnknown ? 'Historical transaction date and payment method unavailable; this is an undated opening balance.' : '',
+          'Recorded by ' + event.actor,
+          'Recorded at ' + event.recordedAt
+        ].filter(Boolean).join(' · ') || undefined,
+        bookingId: event.bookingId,
+        bookingRef: event.bookingReference
+      });
+    }
 
-      const isRetained = isCancelled && paid > 0;
-
-      if (deposit > 0) {
-        let status: FinancialTransaction['status'] = 'Deposit Paid';
-        if (isRetained) {
-          status = 'Cancelled — Deposit Retained';
-        } else if (isCancelled) {
-          status = refund >= deposit ? 'Refunded' : 'Cancelled';
-        } else if (paid >= quote) {
-          status = 'Paid';
-        }
-
+    // Legacy aggregate balances remain visible, but are explicitly labelled
+    // as undated opening balances. Booking creation date is NOT represented
+    // as the historical payment date.
+    for (const booking of bookings) {
+      if (eventsByBooking.has(booking.id)) continue;
+      const legacyComponents: Array<{ field: 'depositAmount' | 'additionalPayment' | 'finalPayment'; type: FinancialTransaction['type']; label: string }> = [
+        { field: 'depositAmount', type: 'deposit', label: 'Legacy deposit balance · date unknown' },
+        { field: 'additionalPayment', type: 'additional_payment', label: 'Legacy additional payment · date unknown' },
+        { field: 'finalPayment', type: 'final_payment', label: 'Legacy final payment · date unknown' }
+      ];
+      for (const component of legacyComponents) {
+        const amount = Number(booking[component.field] || 0);
+        if (amount <= 0) continue;
         transactions.push({
-          id: `tx_dep_${b.id}`,
-          date,
-          type: 'deposit',
-          typeLabel: isRetained ? 'Retained Deposit' : isCancelled ? 'Cancelled Deposit' : 'Deposit Payment',
-          title: isRetained
-            ? `Retained Deposit - ${b.serviceTitle}`
-            : isCancelled
-            ? `Cancelled Deposit - ${b.serviceTitle}`
-            : `Deposit - ${b.serviceTitle}`,
-          clientOrPayee: b.clientName,
-          serviceOrCategory: b.serviceTitle,
-          amount: deposit,
-          status,
-          paymentMethod: 'Mobile Money / Transfer',
-          notes: b.notes ? `Booking ref: ${b.bookingReference}. ${b.notes}` : `Booking ref: ${b.bookingReference}`,
-          bookingId: b.id,
-          bookingRef: b.bookingReference
+          id: 'legacy-opening-' + component.field + '-' + booking.id,
+          date: '',
+          type: component.type,
+          typeLabel: component.label,
+          title: 'Imported legacy balance — ' + (booking.serviceTitle || 'Booking'),
+          clientOrPayee: booking.clientName || 'Legacy client',
+          serviceOrCategory: booking.serviceTitle || 'Booking',
+          amount,
+          status: booking.paymentStatus || 'Paid',
+          paymentMethod: 'Unspecified (legacy)',
+          notes: 'Historical payment date and method were not recorded. This is an undated opening balance, not a dated payment event.',
+          bookingId: booking.id,
+          bookingRef: booking.bookingReference
         });
       }
-
-      if (additional > 0) {
-        let status: FinancialTransaction['status'] = 'Partially Paid';
-        if (isRetained) {
-          status = 'Cancelled — Payment Retained';
-        } else if (isCancelled) {
-          status = 'Cancelled';
-        }
-
+      const legacyRefund = Number(booking.refundAmount || 0);
+      if (legacyRefund > 0) {
         transactions.push({
-          id: `tx_add_${b.id}`,
-          date,
-          type: 'additional_payment',
-          typeLabel: isRetained ? 'Retained Add-on' : 'Additional Payment',
-          title: `Add-on - ${b.serviceTitle}`,
-          clientOrPayee: b.clientName,
-          serviceOrCategory: b.serviceTitle,
-          amount: additional,
-          status,
-          paymentMethod: 'Bank Transfer / MoMo',
-          notes: `Booking ref: ${b.bookingReference}`,
-          bookingId: b.id,
-          bookingRef: b.bookingReference
-        });
-      }
-
-      if (finalP > 0) {
-        let status: FinancialTransaction['status'] = 'Paid';
-        if (isRetained) {
-          status = 'Cancelled — Payment Retained';
-        } else if (isCancelled) {
-          status = 'Cancelled';
-        }
-
-        transactions.push({
-          id: `tx_fin_${b.id}`,
-          date,
-          type: 'final_payment',
-          typeLabel: isRetained ? 'Retained Final Payment' : 'Final Balance Payment',
-          title: `Final Payment - ${b.serviceTitle}`,
-          clientOrPayee: b.clientName,
-          serviceOrCategory: b.serviceTitle,
-          amount: finalP,
-          status,
-          paymentMethod: 'Direct Payment',
-          notes: `Booking ref: ${b.bookingReference}`,
-          bookingId: b.id,
-          bookingRef: b.bookingReference
-        });
-      }
-
-      if (quote > 0 && paid === 0 && !isCancelled) {
-        transactions.push({
-          id: `tx_pen_${b.id}`,
-          date,
-          type: 'booking_full',
-          typeLabel: 'Pending Invoice',
-          title: `Pending Quote - ${b.serviceTitle}`,
-          clientOrPayee: b.clientName,
-          serviceOrCategory: b.serviceTitle,
-          amount: quote,
-          status: 'Pending',
-          paymentMethod: 'Unpaid',
-          notes: `Booking ref: ${b.bookingReference}`,
-          bookingId: b.id,
-          bookingRef: b.bookingReference
-        });
-      }
-
-      if (refund > 0) {
-        transactions.push({
-          id: `tx_ref_${b.id}`,
-          date,
+          id: 'legacy-opening-refund-' + booking.id,
+          date: '',
           type: 'refund',
-          typeLabel: 'Client Refund',
-          title: `Refund - ${b.serviceTitle}`,
-          clientOrPayee: b.clientName,
-          serviceOrCategory: b.serviceTitle,
-          amount: -refund,
+          typeLabel: 'Legacy refund · date unknown',
+          title: 'Imported legacy refund — ' + (booking.serviceTitle || 'Booking'),
+          clientOrPayee: booking.clientName || 'Legacy client',
+          serviceOrCategory: booking.serviceTitle || 'Booking',
+          amount: -legacyRefund,
           status: 'Refunded',
-          paymentMethod: 'Reversed Payment',
-          notes: `Refunded for booking ${b.bookingReference}${isCancelled ? ' (Cancelled booking)' : ''}`,
-          bookingId: b.id,
-          bookingRef: b.bookingReference
+          paymentMethod: 'Unspecified (legacy)',
+          notes: 'Historical refund date and method were not recorded. This is an undated legacy refund total.',
+          bookingId: booking.id,
+          bookingRef: booking.bookingReference
         });
       }
     }
 
-    // Transform Expenses into Transaction Records
-    for (const e of allExpenses) {
+    for (const expense of expenses) {
       transactions.push({
-        id: `tx_exp_${e.id}`,
-        date: e.date || (e.createdAt ? e.createdAt.split('T')[0] : new Date().toISOString().split('T')[0]),
+        id: 'tx_exp_' + expense.id,
+        date: expense.date || (expense.createdAt ? expense.createdAt.split('T')[0] : ''),
         type: 'expense',
-        typeLabel: `Expense (${e.category})`,
-        title: e.description || `Expense: ${e.category}`,
-        clientOrPayee: e.description,
-        serviceOrCategory: e.category,
-        amount: -Number(e.amount || 0),
+        typeLabel: 'Expense (' + expense.category + ')',
+        title: expense.description || 'Expense: ' + expense.category,
+        clientOrPayee: expense.description,
+        serviceOrCategory: expense.category,
+        amount: -Number(expense.amount || 0),
         status: 'Completed',
-        paymentMethod: e.paymentMethod || 'Mobile Money',
-        notes: [e.receiptRef ? `Receipt: ${e.receiptRef}` : '', e.notes || ''].filter(Boolean).join(' - ') || undefined,
-        expenseId: e.id
+        paymentMethod: expense.paymentMethod || 'Unspecified',
+        notes: [expense.receiptRef ? 'Receipt: ' + expense.receiptRef : '', expense.notes || ''].filter(Boolean).join(' · ') || undefined,
+        expenseId: expense.id
+      });
+    }
+
+    for (const adjustment of expenseAdjustments) {
+      const original = expenses.find(item => item.id === adjustment.expenseId);
+      transactions.push({
+        id: adjustment.id,
+        date: adjustment.date,
+        type: 'expense',
+        typeLabel: 'Expense Adjustment',
+        title: 'Expense correction — ' + (original?.description || adjustment.reason),
+        clientOrPayee: original?.description || 'Business expense',
+        serviceOrCategory: original?.category || 'Other',
+        amount: -Number(adjustment.amount || 0),
+        status: 'Completed',
+        paymentMethod: adjustment.paymentMethod,
+        notes: [adjustment.reason, adjustment.reference ? 'Reference: ' + adjustment.reference : '', adjustment.notes || '', 'Recorded by ' + adjustment.actor].filter(Boolean).join(' · '),
+        expenseId: adjustment.expenseId
       });
     }
 
     let result = transactions;
-
     if (filter) {
       if (filter.type && filter.type !== 'all') {
-        if (filter.type === 'income') {
-          result = result.filter(t => t.type !== 'expense' && t.type !== 'refund');
-        } else if (filter.type === 'expense') {
-          result = result.filter(t => t.type === 'expense');
-        } else {
-          result = result.filter(t => t.type === filter.type);
-        }
+        if (filter.type === 'income') result = result.filter(t => t.type !== 'expense' && t.type !== 'refund');
+        else if (filter.type === 'expense') result = result.filter(t => t.type === 'expense');
+        else result = result.filter(t => t.type === filter.type);
       }
-
-      if (filter.status && filter.status !== 'all') {
-        result = result.filter(t => t.status.toLowerCase() === filter.status!.toLowerCase());
-      }
-
+      if (filter.status && filter.status !== 'all') result = result.filter(t => t.status.toLowerCase() === filter.status!.toLowerCase());
       if (filter.search) {
         const q = filter.search.toLowerCase().trim();
         result = result.filter(t =>
@@ -3881,26 +4028,14 @@ export class Database {
           (t.paymentMethod && t.paymentMethod.toLowerCase().includes(q))
         );
       }
-
-      let filterStart = filter.startDate;
-      let filterEnd = filter.endDate;
-      if (filter.timeRange && !filterStart && !filterEnd) {
-        const resolved = resolveDateFilter(filter.timeRange);
-        filterStart = resolved.startDate;
-        filterEnd = resolved.endDate;
-      }
-
-      if (filterStart || filterEnd) {
-        result = result.filter(t => isDateInRange(t.date, filterStart, filterEnd));
-      }
+      if (filterStart || filterEnd) result = result.filter(t => Boolean(t.date) && isDateInRange(t.date, filterStart, filterEnd));
     }
-
-    result.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-
-    if (filter?.limit && filter.limit > 0) {
-      result = result.slice(0, filter.limit);
-    }
-
+    result.sort((a, b) => {
+      if (!a.date) return 1;
+      if (!b.date) return -1;
+      return new Date(b.date).getTime() - new Date(a.date).getTime();
+    });
+    if (filter?.limit && filter.limit > 0) result = result.slice(0, filter.limit);
     return result;
   }
 }

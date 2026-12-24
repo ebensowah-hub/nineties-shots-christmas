@@ -340,7 +340,8 @@ export async function uploadPortfolioImage(
 
   const signature = generateCloudinarySignature(
     {
-      folder,
+      asset_folder: folder,
+      public_id_prefix: folder,
       public_id: publicId,
       timestamp
     },
@@ -355,7 +356,8 @@ export async function uploadPortfolioImage(
     formData.append('file', fileBlob, safeFilename);
     formData.append('api_key', apiKey);
     formData.append('timestamp', String(timestamp));
-    formData.append('folder', folder);
+    formData.append('asset_folder', folder);
+    formData.append('public_id_prefix', folder);
     formData.append('public_id', publicId);
     formData.append('signature', signature);
 
