@@ -498,10 +498,42 @@ async function main() {
     }, 'ci-test');
     assert.equal(expense.amount, 20.5);
 
-    const updatedExpense = await database.updateExpense(expense.id, { amount: 25.75 }, 'ci-test');
-    assert.equal(updatedExpense?.amount, 25.75);
-    assert.equal(await database.deleteExpense(expense.id, 'ci-test'), true);
-    assert.equal(await database.getExpenseById(expense.id), null);
+    const expenseAdjustmentInput = {
+      amount: -5.5,
+      date: '2026-12-18',
+      reason: 'Correct duplicate receipt entry',
+      paymentMethod: 'Mobile Money',
+      reference: 'EXP-ADJ-001',
+      idempotencyKey: 'expense-adjustment-001'
+    };
+    const expenseAdjustment = await database.createExpenseAdjustment(expense.id, expenseAdjustmentInput, 'ci-test');
+    assert.equal(expenseAdjustment.amount, -5.5);
+    assert.ok(expenseAdjustment.requestFingerprint);
+    const adjustmentRetry = await database.createExpenseAdjustment(expense.id, expenseAdjustmentInput, 'ci-test');
+    assert.equal(adjustmentRetry.id, expenseAdjustment.id, 'same adjustment key must return the original event');
+    await assert.rejects(
+      () => database.createExpenseAdjustment(expense.id, { ...expenseAdjustmentInput, amount: -4 }, 'ci-test'),
+      (error: any) => error?.code === 'IDEMPOTENCY_CONFLICT',
+      'same adjustment key with changed details must be rejected'
+    );
+    await assert.rejects(
+      () => database.createExpenseAdjustment(expense.id, { ...expenseAdjustmentInput, amount: -30, idempotencyKey: 'expense-adjustment-002' }, 'ci-test'),
+      (error: any) => error?.code === 'INVALID_FINANCIAL_VALUE',
+      'expense adjustment cannot reduce the balance below zero'
+    );
+    const adjustments = await database.getExpenseAdjustments();
+    assert.equal(adjustments.filter(item => item.expenseId === expense.id).length, 1);
+    await assert.rejects(
+      () => database.updateExpense(expense.id, { amount: 25.75 }, 'ci-test'),
+      (error: any) => error?.code === 'FINANCIAL_RECORD_LOCKED',
+      'expense history must be corrected with append-only adjustments'
+    );
+    await assert.rejects(
+      () => database.deleteExpense(expense.id, 'ci-test'),
+      (error: any) => error?.code === 'FINANCIAL_RECORD_LOCKED',
+      'expense history must not be deleted'
+    );
+    assert.ok(await database.getExpenseById(expense.id), 'original expense must remain after correction');
 
     await assert.rejects(
       () => database.deleteBooking(booking.id, 'ci-test'),

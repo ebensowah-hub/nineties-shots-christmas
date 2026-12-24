@@ -16,7 +16,8 @@ import {
   Expense,
   FinanceOverviewStats,
   FinancialTransaction,
-  FinanceAnalyticsData
+  FinanceAnalyticsData,
+  ExpenseAdjustment
 } from '../types';
 
 const TOKEN_STORAGE_KEY = 'ninetiesshots_admin_token';
