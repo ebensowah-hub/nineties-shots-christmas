@@ -411,6 +411,7 @@ export interface ExpenseAdjustment {
   recordedAt: string;
   actor: string;
   idempotencyKey: string;
+  requestFingerprint?: string;
 }
 
 /** Mutable concurrency guard for immutable expense adjustment events. */

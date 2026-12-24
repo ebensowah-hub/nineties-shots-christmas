@@ -3332,115 +3332,91 @@ export class Database {
     return expense;
   }
 
-  public async updateExpense(id: string, updates: Partial<Expense>, adminUsername: string): Promise<Expense | null> {
-    if (isStrictStorageMode()) {
-      return this.runProductionTransaction(async (transaction, firestore) => {
-        const ref = firestore.collection('expenses').doc(id);
-        const snap = await transaction.get(ref);
-        if (!snap.exists) return null;
-        const expense = snap.data() as Expense;
-        if (updates.amount !== undefined) expense.amount = roundNonNegativeMoney(updates.amount, 'Expense amount');
-        if (updates.date !== undefined) {
-          if (!isValidDateOnly(updates.date)) {
-            const error: any = new Error('Expense date must use YYYY-MM-DD format.');
-            error.code = 'INVALID_FINANCIAL_VALUE';
-            throw error;
-          }
-          expense.date = updates.date;
+  public async createExpenseAdjustment(
+    expenseId: string,
+    input: { amount: number; date: string; reason: string; paymentMethod: string; reference?: string; notes?: string; idempotencyKey: string },
+    adminUsername: string
+  ): Promise<ExpenseAdjustment> {
+    const amount = Math.round(Number(input.amount) * 100) / 100;
+    const reason = String(input.reason || '').trim();
+    const key = String(input.idempotencyKey || '').trim();
+    const method = String(input.paymentMethod || '');
+    if (!Number.isFinite(amount) || amount === 0 || !isValidDateOnly(input.date) ||
+      !reason || reason.length > 500 ||
+      !['Mobile Money', 'Bank Transfer', 'Cash', 'Credit/Debit Card', 'Other'].includes(method) ||
+      key.length < 8 || key.length > 128 ||
+      String(input.reference || '').length > 120 || String(input.notes || '').length > 500) {
+      const error: any = new Error('A non-zero adjustment, valid date, reason, payment method and idempotency key are required.');
+      error.code = 'INVALID_FINANCIAL_VALUE';
+      throw error;
+    }
+    const normalized = { expenseId, amount, date: input.date, reason, paymentMethod: method,
+      reference: String(input.reference || '').trim(), notes: String(input.notes || '').trim() };
+    const fingerprint = crypto.createHash('sha256').update(JSON.stringify(normalized)).digest('hex');
+    const id = 'exa_' + crypto.createHash('sha256').update(expenseId + ':' + key).digest('hex').slice(0, 40);
+    const now = new Date().toISOString();
+    return this.runProductionTransaction(async (transaction, firestore) => {
+      const adjustmentRef = firestore.collection('expenseAdjustments').doc(id);
+      const existing = await transaction.get(adjustmentRef);
+      if (existing.exists) {
+        const prior = existing.data() as ExpenseAdjustment;
+        if (prior.requestFingerprint !== fingerprint) {
+          const conflict: any = new Error('This idempotency key was already used for different expense adjustment details.');
+          conflict.code = 'IDEMPOTENCY_CONFLICT';
+          throw conflict;
         }
-        if (updates.category !== undefined) expense.category = String(updates.category);
-        if (updates.description !== undefined) expense.description = String(updates.description).trim();
-        if (updates.paymentMethod !== undefined) expense.paymentMethod = String(updates.paymentMethod);
-        if (updates.receiptRef !== undefined) expense.receiptRef = updates.receiptRef ? String(updates.receiptRef).trim() : undefined;
-        if (updates.notes !== undefined) expense.notes = updates.notes ? String(updates.notes).trim() : undefined;
-        if (expense.amount <= 0 || !expense.description) {
-          const error: any = new Error('Expense amount must be greater than zero and description is required.');
-          error.code = 'INVALID_FINANCIAL_VALUE';
-          throw error;
-        }
-        expense.updatedAt = new Date().toISOString();
-        const audit = this.buildAuditLog('Expense Updated', adminUsername, 'expense', expense.id,
-          'Updated expense ' + expense.id + ' (GH₵' + expense.amount.toFixed(2) + ' - ' + expense.category + ')');
-        transaction.set(ref, sanitizeForFirestore(expense));
-        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
-        return expense;
-      });
-    }
-
-    const db = this.getDB();
-    const ref = db.collection('expenses').doc(id);
-    const snap = await ref.get();
-    if (!snap.exists) return null;
-
-    const expense = snap.data() as Expense;
-
-    if (updates.amount !== undefined) {
-      expense.amount = roundNonNegativeMoney(updates.amount, 'Expense amount');
-      if (expense.amount <= 0) {
-        const error: any = new Error('Expense amount must be greater than zero.');
-        error.code = 'INVALID_FINANCIAL_VALUE';
-        throw error;
+        return prior;
       }
-    }
-    if (updates.date !== undefined) {
-      if (!isValidDateOnly(updates.date)) {
-        const error: any = new Error('Expense date must be a valid YYYY-MM-DD date.');
-        error.code = 'INVALID_FINANCIAL_VALUE';
-        throw error;
+      const expenseRef = firestore.collection('expenses').doc(expenseId);
+      const expenseSnap = await transaction.get(expenseRef);
+      if (!expenseSnap.exists) {
+        const missing: any = new Error('Expense not found.');
+        missing.code = 'RECORD_NOT_FOUND';
+        throw missing;
       }
-      expense.date = updates.date;
-    }
-    if (updates.category) expense.category = updates.category;
-    if (updates.description !== undefined) expense.description = updates.description.trim();
-    if (updates.paymentMethod) expense.paymentMethod = updates.paymentMethod;
-    if (updates.receiptRef !== undefined) expense.receiptRef = updates.receiptRef ? updates.receiptRef.trim() : undefined;
-    if (updates.notes !== undefined) expense.notes = updates.notes ? updates.notes.trim() : undefined;
-
-    expense.updatedAt = new Date().toISOString();
-
-    await ref.set(sanitizeForFirestore(expense));
-    await this.addAuditLog(
-      'Expense Updated',
-      adminUsername,
-      'expense',
-      expense.id,
-      `Updated expense ${expense.id} (GH₵${expense.amount.toFixed(2)} - ${expense.category})`
-    );
-
-    return expense;
+      const balanceRef = firestore.collection('expenseBalances').doc(expenseId);
+      const balanceSnap = await transaction.get(balanceRef);
+      let current: number;
+      if (balanceSnap.exists) current = Number(balanceSnap.data()?.currentAmount ?? expenseSnap.data()?.amount ?? 0);
+      else {
+        const priorSnap = await transaction.get(firestore.collection('expenseAdjustments').where('expenseId', '==', expenseId));
+        current = Number(expenseSnap.data()?.amount || 0) + priorSnap.docs.reduce((sum: number, doc: any) => sum + Number(doc.data().amount || 0), 0);
+      }
+      const corrected = Math.round((current + amount + Number.EPSILON) * 100) / 100;
+      if (!Number.isFinite(corrected) || corrected < 0) {
+        const invalid: any = new Error('Expense adjustments cannot reduce the expense below GH₵0.00.');
+        invalid.code = 'INVALID_FINANCIAL_VALUE';
+        throw invalid;
+      }
+      const adjustment: ExpenseAdjustment = { id, expenseId, amount, date: input.date, reason,
+        paymentMethod: method as any, reference: normalized.reference || undefined,
+        notes: normalized.notes || undefined, recordedAt: now, actor: adminUsername,
+        idempotencyKey: key, requestFingerprint: fingerprint };
+      const audit = this.buildAuditLog('Expense Adjusted', adminUsername, 'expense', expenseId,
+        'Recorded expense adjustment of GH₵' + amount.toFixed(2) + ': ' + reason);
+      transaction.set(adjustmentRef, sanitizeForFirestore(adjustment));
+      transaction.set(balanceRef, sanitizeForFirestore({ expenseId, currentAmount: corrected, updatedAt: now }));
+      transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+      return adjustment;
+    });
   }
 
-  public async deleteExpense(id: string, adminUsername: string): Promise<boolean> {
-    if (isStrictStorageMode()) {
-      return this.runProductionTransaction(async (transaction, firestore) => {
-        const ref = firestore.collection('expenses').doc(id);
-        const snap = await transaction.get(ref);
-        if (!snap.exists) return false;
-        const removed = snap.data() as Expense;
-        const audit = this.buildAuditLog('Expense Deleted', adminUsername, 'expense', id,
-          'Deleted expense of GH₵' + Number(removed.amount || 0).toFixed(2) + ' (' + removed.category + ': ' + removed.description + ')');
-        transaction.delete(ref);
-        transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
-        return true;
-      });
-    }
+  public async getExpenseAdjustments(): Promise<ExpenseAdjustment[]> {
+    const snaps = await this.getDB().collection('expenseAdjustments').get();
+    return snaps.docs.map((doc: any) => doc.data() as ExpenseAdjustment)
+      .sort((a, b) => String(b.date).localeCompare(String(a.date)));
+  }
 
-    const db = this.getDB();
-    const ref = db.collection('expenses').doc(id);
-    const snap = await ref.get();
-    if (!snap.exists) return false;
+  public async updateExpense(_id: string, _updates: Partial<Expense>, _adminUsername: string): Promise<Expense | null> {
+    const error: any = new Error('Expense records are immutable. Record a separate correcting entry instead of editing history.');
+    error.code = 'FINANCIAL_RECORD_LOCKED';
+    throw error;
+  }
 
-    const removed = snap.data() as Expense;
-    await ref.delete();
-    await this.addAuditLog(
-      'Expense Deleted',
-      adminUsername,
-      'expense',
-      id,
-      `Deleted expense of GH₵${removed.amount.toFixed(2)} (${removed.category}: ${removed.description})`
-    );
-
-    return true;
+  public async deleteExpense(_id: string, _adminUsername: string): Promise<boolean> {
+    const error: any = new Error('Expense records cannot be deleted. Preserve the original record and use a correcting entry.');
+    error.code = 'FINANCIAL_RECORD_LOCKED';
+    throw error;
   }
 
   // ==================== FINANCIAL CALCULATIONS & ANALYTICS ====================
