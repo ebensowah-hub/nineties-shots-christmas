@@ -262,6 +262,9 @@ export interface Expense {
   createdAt: string;
   updatedAt: string;
   createdBy?: string;
+  /** Computed display-only net amount; never persisted on the base expense. */
+  adjustedAmount?: number;
+  adjustmentCount?: number;
 }
 
 export interface FinanceOverviewStats {
@@ -287,7 +290,7 @@ export interface FinanceOverviewStats {
 export interface FinancialTransaction {
   id: string;
   date: string;
-  type: 'booking_full' | 'deposit' | 'final_payment' | 'additional_payment' | 'refund' | 'expense';
+  type: 'booking_full' | 'deposit' | 'final_payment' | 'additional_payment' | 'refund' | 'expense' | 'adjustment';
   typeLabel: string;
   title: string;
   clientOrPayee: string;
@@ -369,3 +372,49 @@ export interface DashboardStats {
 
 export type ActivePage = 'home' | 'work' | 'about' | 'services' | 'contact' | '404' | 'admin';
 
+
+
+/** Immutable cash movement recorded independently from booking metadata. */
+export interface FinancialEvent {
+  id: string;
+  bookingId?: string;
+  bookingReference?: string;
+  clientId?: string;
+  clientName?: string;
+  serviceTitle?: string;
+  eventType: 'payment' | 'refund' | 'payment_reversal' | 'expense_adjustment' | 'opening_balance';
+  component?: 'deposit' | 'additional_payment' | 'final_payment';
+  amount: number;
+  currency: 'GHS';
+  eventDate?: string;
+  recordedAt: string;
+  paymentMethod: PaymentMethod | 'Unspecified (legacy)';
+  reference?: string;
+  notes?: string;
+  actor: string;
+  idempotencyKey: string;
+  relatedEventId?: string;
+  legacyDateUnknown?: boolean;
+}
+
+/** Immutable signed correction to an original expense record. */
+export interface ExpenseAdjustment {
+  id: string;
+  expenseId: string;
+  amount: number;
+  date: string;
+  reason: string;
+  paymentMethod: PaymentMethod;
+  reference?: string;
+  notes?: string;
+  recordedAt: string;
+  actor: string;
+  idempotencyKey: string;
+}
+
+/** Mutable concurrency guard for immutable expense adjustment events. */
+export interface ExpenseBalance {
+  expenseId: string;
+  currentAmount: number;
+  updatedAt: string;
+}
