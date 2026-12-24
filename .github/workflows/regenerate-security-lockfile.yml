@@ -40,3 +40,7 @@ jobs:
           git add package-lock.json
           git commit -m "fix(security): update es-toolkit lockfile"
           git push
+      - name: Install locked dependencies without lifecycle scripts
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Audit dependency tree
+        run: npm audit --audit-level=moderate
