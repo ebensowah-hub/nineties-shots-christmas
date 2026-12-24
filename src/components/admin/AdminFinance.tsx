@@ -193,6 +193,7 @@ export const AdminFinance: React.FC<AdminFinanceProps> = ({ bookings, onRefreshA
   // Corrections are appended as signed events; the original expense is never edited.
   const handleOpenEditExpense = (expense: Expense) => {
     setAdjustingExpense(expense);
+    setActionError(null);
     setAdjustmentAmount('');
     setAdjustmentDate(new Date().toISOString().split('T')[0]);
     setAdjustmentReason('');
@@ -1385,9 +1386,10 @@ export const AdminFinance: React.FC<AdminFinanceProps> = ({ bookings, onRefreshA
                   <h3 className="text-white font-bold uppercase">Correct expense record</h3>
                   <p className="text-neutral-500 mt-1">{adjustingExpense.description} · Original GH₵{adjustingExpense.amount.toFixed(2)}</p>
                 </div>
-                <button type="button" onClick={() => setAdjustingExpense(null)} className="text-neutral-500 hover:text-white"><X className="w-4 h-4" /></button>
+                <button type="button" disabled={formSubmitting} onClick={() => setAdjustingExpense(null)} className="text-neutral-500 hover:text-white disabled:opacity-40"><X className="w-4 h-4" /></button>
               </div>
               <p className="text-neutral-400">The original entry is preserved. Enter a signed correction: negative reduces the expense; positive increases it.</p>
+              {actionError && <div role="alert" className="p-3 border border-rose-900 bg-rose-950/40 text-rose-300 whitespace-pre-wrap">{actionError}<p className="mt-2 text-rose-200/80">If the result is uncertain, retry using this same open form and idempotency key.</p></div>}
               <form onSubmit={handleSaveExpenseAdjustment} className="space-y-3">
                 <label className="block text-neutral-400">Correction amount (GH₵)
                   <input required type="number" step="0.01" value={adjustmentAmount} onChange={e => setAdjustmentAmount(e.target.value)} placeholder="-5.50 or 5.50" className="mt-1 w-full px-3 py-2 bg-black border border-neutral-800 text-white" />
@@ -1407,7 +1409,7 @@ export const AdminFinance: React.FC<AdminFinanceProps> = ({ bookings, onRefreshA
                   <input value={adjustmentReference} onChange={e => setAdjustmentReference(e.target.value)} className="mt-1 w-full px-3 py-2 bg-black border border-neutral-800 text-white" />
                 </label>
                 <div className="flex justify-end gap-3 border-t border-neutral-900 pt-4">
-                  <button type="button" onClick={() => setAdjustingExpense(null)} className="px-4 py-2 text-neutral-400">Cancel</button>
+                  <button type="button" disabled={formSubmitting} onClick={() => setAdjustingExpense(null)} className="px-4 py-2 text-neutral-400 disabled:opacity-40">Cancel</button>
                   <button type="submit" disabled={formSubmitting} className="px-4 py-2 bg-amber-500 text-black font-bold disabled:opacity-50">{formSubmitting ? 'Recording...' : 'Record correction'}</button>
                 </div>
               </form>
