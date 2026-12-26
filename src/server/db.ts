@@ -4088,7 +4088,11 @@ export class Database {
         const dateUnknown = Boolean(event.legacyDateUnknown) || !event.eventDate;
         return dateUnknown ? !startDate && !endDate : isDateInRange(event.eventDate!, startDate, endDate);
       });
-      if (events.length > 0 ? !hasEventInRange : !isDateInRange(bookingDateStr, startDate, endDate)) continue;
+      const bookingDateInRange = isDateInRange(bookingDateStr, startDate, endDate);
+      // Service counts follow the booking date; cash revenue follows the ledger event date.
+      // Keep a booking when either dimension falls in range so a payment outside the
+      // reporting window cannot hide a shoot scheduled inside it.
+      if (!bookingDateInRange && !hasEventInRange) continue;
 
       const bookingRevenue = getBookingCashMovement(b, events, startDate, endDate);
       if (isCancelled && bookingRevenue === 0 && events.length === 0) continue;
