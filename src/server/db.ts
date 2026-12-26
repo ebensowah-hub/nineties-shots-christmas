@@ -883,15 +883,20 @@ export class Database {
   public async init(): Promise<void> {
     if (this.initialized) return;
 
-    // Load any existing local store state
+    // Local JSON is a development fallback only. In strict Firestore mode it
+    // must never be a startup dependency: an unwritable DB_FILE_PATH must not
+    // prevent the durable Firestore service from starting.
     this.loadLocalStore();
+    const persistBootstrapStore = () => {
+      if (!isStrictStorageMode()) this.saveLocalStore();
+    };
 
     // Remove legacy sessions that stored bearer tokens in plaintext. Their tokens
     // are no longer accepted because validation now looks up SHA-256 document IDs.
     const legacyLocalSessions = this.localStore.sessions.filter((session: any) => Boolean(session?.token));
     if (legacyLocalSessions.length > 0) {
       this.localStore.sessions = this.localStore.sessions.filter((session: any) => !session?.token);
-      if (!isStrictStorageMode()) this.saveLocalStore();
+      if (!isStrictStorageMode()) persistBootstrapStore();
     }
 
     // Verify admin accounts in local store
@@ -933,20 +938,20 @@ export class Database {
       };
 
       this.localStore.adminUsers = [initialAdmin];
-      if (!isStrictStorageMode()) this.saveLocalStore();
+      if (!isStrictStorageMode()) persistBootstrapStore();
     } else if (envResetPassword && envResetPassword.length >= 8) {
       const targetAdmin = this.localStore.adminUsers.find(a => a.username.toLowerCase() === envAdminUsername);
       if (targetAdmin && !bcrypt.compareSync(envResetPassword, targetAdmin.passwordHash)) {
         const salt = bcrypt.genSaltSync(10);
         targetAdmin.passwordHash = bcrypt.hashSync(envResetPassword, salt);
         targetAdmin.mustChangePassword = true;
-        if (!isStrictStorageMode()) this.saveLocalStore();
+        if (!isStrictStorageMode()) persistBootstrapStore();
         console.log(`[NINETIES SHOTS] Admin password for "${targetAdmin.username}" securely updated via environment configuration.`);
       }
     }
 
     // Persist default structure locally so local state is guaranteed ready
-    if (!isStrictStorageMode()) this.saveLocalStore();
+    if (!isStrictStorageMode()) persistBootstrapStore();
 
     // If Firestore is configured, attempt seeding and synchronizing
     if (this.firestore) {
@@ -979,7 +984,7 @@ export class Database {
               mustChangePassword: true,
               createdAt: new Date().toISOString()
             }];
-            if (!isStrictStorageMode()) this.saveLocalStore();
+            if (!isStrictStorageMode()) persistBootstrapStore();
           }
           console.log('[DB] Seeding administrator account into Firestore...');
           for (const a of this.localStore.adminUsers) {
