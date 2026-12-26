@@ -397,7 +397,7 @@ export class Database {
       // Write to a sibling temporary file and atomically rename it so a crash or
       // disk-full condition cannot leave a truncated JSON database behind.
       const serialized = JSON.stringify(this.localStore, null, 2);
-      fs.writeFileSync(temporaryPath, serialized, { encoding: 'utf-8', flag: 'wx' });
+      fs.writeFileSync(temporaryPath, serialized, { encoding: 'utf-8', flag: 'wx', mode: 0o600 });
       fs.renameSync(temporaryPath, filePath);
     } catch (e: any) {
       try {
@@ -847,7 +847,7 @@ export class Database {
     const legacyLocalSessions = this.localStore.sessions.filter((session: any) => Boolean(session?.token));
     if (legacyLocalSessions.length > 0) {
       this.localStore.sessions = this.localStore.sessions.filter((session: any) => !session?.token);
-      this.saveLocalStore();
+      if (!isStrictStorageMode()) this.saveLocalStore();
     }
 
     // Verify admin accounts in local store
@@ -889,20 +889,20 @@ export class Database {
       };
 
       this.localStore.adminUsers = [initialAdmin];
-      this.saveLocalStore();
+      if (!isStrictStorageMode()) this.saveLocalStore();
     } else if (envResetPassword && envResetPassword.length >= 8) {
       const targetAdmin = this.localStore.adminUsers.find(a => a.username.toLowerCase() === envAdminUsername);
       if (targetAdmin && !bcrypt.compareSync(envResetPassword, targetAdmin.passwordHash)) {
         const salt = bcrypt.genSaltSync(10);
         targetAdmin.passwordHash = bcrypt.hashSync(envResetPassword, salt);
         targetAdmin.mustChangePassword = true;
-        this.saveLocalStore();
+        if (!isStrictStorageMode()) this.saveLocalStore();
         console.log(`[NINETIES SHOTS] Admin password for "${targetAdmin.username}" securely updated via environment configuration.`);
       }
     }
 
     // Persist default structure locally so local state is guaranteed ready
-    this.saveLocalStore();
+    if (!isStrictStorageMode()) this.saveLocalStore();
 
     // If Firestore is configured, attempt seeding and synchronizing
     if (this.firestore) {
@@ -935,7 +935,7 @@ export class Database {
               mustChangePassword: true,
               createdAt: new Date().toISOString()
             }];
-            this.saveLocalStore();
+            if (!isStrictStorageMode()) this.saveLocalStore();
           }
           console.log('[DB] Seeding administrator account into Firestore...');
           for (const a of this.localStore.adminUsers) {
@@ -1174,7 +1174,7 @@ export class Database {
       await db.collection('sessions').doc(hashSessionToken(token)).delete();
     } catch (err) {
       console.error('[DB] Error deleting session:', err);
-      if (isStrictStorageMode()) throw err;
+      throw err;
     }
   }
 
@@ -3473,7 +3473,7 @@ export class Database {
         current = Number(expenseSnap.data()?.amount || 0) + priorSnap.docs.reduce((sum: number, doc: any) => sum + Number(doc.data().amount || 0), 0);
       }
       const corrected = Math.round((current + amount + Number.EPSILON) * 100) / 100;
-      if (!Number.isFinite(corrected) || corrected < 0) {
+      if (!Number.isFinite(corrected) || corrected < 0 || corrected > 1_000_000_000_000 || !Number.isSafeInteger(Math.round(corrected * 100))) {
         const invalid: any = new Error('Expense adjustments cannot reduce the expense below GH₵0.00.');
         invalid.code = 'INVALID_FINANCIAL_VALUE';
         throw invalid;
@@ -4116,6 +4116,11 @@ export class Database {
       const hasLedgerHistory = bookingEvents.length > 0;
 
       if (hasLedgerHistory) {
+        const netCollected = bookingEvents.reduce((sum, event) => {
+          if (event.eventType === 'payment' || event.eventType === 'opening_balance') return sum + Number(event.amount || 0);
+          if (event.eventType === 'refund') return sum - Number(event.amount || 0);
+          return sum;
+        }, 0);
         for (const event of bookingEvents) {
           if (!['payment', 'refund', 'opening_balance'].includes(event.eventType)) continue;
           const legacyDateUnknown = Boolean(event.legacyDateUnknown) || !event.eventDate;
@@ -4124,10 +4129,10 @@ export class Database {
           const component = event.component || 'deposit';
           const componentLabel = component === 'deposit' ? 'Deposit' :
             component === 'additional_payment' ? 'Additional Payment' : 'Final Payment';
-          const retained = isCancelled && !isRefund;
+          const retained = isCancelled && !isRefund && netCollected > 0;
           const status: FinancialTransaction['status'] = isRefund
             ? 'Refunded'
-            : retained ? 'Cancelled — Payment Retained'
+            : isCancelled ? (retained ? 'Cancelled — Payment Retained' : 'Refunded')
             : (paid >= quote && quote > 0 ? 'Paid' : 'Partially Paid');
           transactions.push({
             id: event.id,
@@ -4147,6 +4152,24 @@ export class Database {
               event.notes || '',
               legacyDateUnknown ? 'Original transaction date unavailable; booking date shown.' : ''
             ].filter(Boolean).join(' - '),
+            bookingId: b.id,
+            bookingRef: b.bookingReference,
+            legacyDateUnknown: legacyDateUnknown || undefined
+          });
+        }
+        if (quote > 0 && paid === 0 && !isCancelled) {
+          transactions.push({
+            id: `tx_pen_${b.id}`,
+            date,
+            type: 'booking_full',
+            typeLabel: 'Pending Invoice',
+            title: `Pending Quote - ${b.serviceTitle}`,
+            clientOrPayee: b.clientName,
+            serviceOrCategory: b.serviceTitle,
+            amount: quote,
+            status: 'Pending',
+            paymentMethod: 'Unpaid',
+            notes: `Booking ref: ${b.bookingReference}`,
             bookingId: b.id,
             bookingRef: b.bookingReference
           });
@@ -4326,9 +4349,9 @@ export class Database {
     if (filter) {
       if (filter.type && filter.type !== 'all') {
         if (filter.type === 'income') {
-          result = result.filter(t => t.type !== 'expense' && t.type !== 'refund');
+          result = result.filter(t => t.type !== 'expense' && t.type !== 'refund' && t.type !== 'adjustment');
         } else if (filter.type === 'expense') {
-          result = result.filter(t => t.type === 'expense');
+          result = result.filter(t => t.type === 'expense' || t.type === 'adjustment');
         } else {
           result = result.filter(t => t.type === filter.type);
         }
@@ -4359,7 +4382,7 @@ export class Database {
       }
 
       if (filterStart || filterEnd) {
-        result = result.filter(t => isDateInRange(t.date, filterStart, filterEnd));
+        result = result.filter(t => !t.legacyDateUnknown && isDateInRange(t.date, filterStart, filterEnd));
       }
     }
 
