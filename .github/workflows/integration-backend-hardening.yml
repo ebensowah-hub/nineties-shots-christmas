@@ -5,10 +5,12 @@ on:
     branches:
       - integration/safe-backend-hardening
       - feature/booking-finance-atomicity
+      - integrate/financial-ledger-on-current-staging
   pull_request:
     branches:
       - main
       - integration/safe-backend-hardening
+      - feat/inquiry-notifications-incident-alerts
 
 permissions:
   contents: read

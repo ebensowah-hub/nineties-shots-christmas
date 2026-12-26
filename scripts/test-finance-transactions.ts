@@ -102,6 +102,20 @@ async function main() {
     await database.init();
     assert.equal(await database.isHealthy(), true, 'Firestore emulator should be healthy');
 
+    // Strict Firestore startup must not require a writable local JSON path.
+    // /dev/null is a file on Linux, so attempting to create a child file fails.
+    const previousDbFilePath = process.env.DB_FILE_PATH;
+    process.env.DB_FILE_PATH = '/dev/null/nineties-shots-unwritable/db.json';
+    try {
+      const firestoreOnlyStartup = new Database();
+      await firestoreOnlyStartup.init();
+      assert.equal(await firestoreOnlyStartup.isHealthy(), true,
+        'strict Firestore startup must succeed when the local JSON path cannot be written');
+    } finally {
+      if (previousDbFilePath === undefined) delete process.env.DB_FILE_PATH;
+      else process.env.DB_FILE_PATH = previousDbFilePath;
+    }
+
     const storageErrorResponse: any = {
       statusCode: 0,
       body: null,
@@ -230,6 +244,92 @@ async function main() {
 
     assert.equal(booking.totalPaid, 35);
     assert.equal(booking.paymentStatus, 'Partially Paid');
+
+    // Append-only payment events must commit with booking/client projections,
+    // preserve legacy opening balances, and reject changed-payload key reuse.
+    const paymentBooking = await database.createBooking({
+      clientName: 'Ledger Payment Client',
+      clientEmail: 'ledger-payment@example.invalid',
+      clientPhone: '+233200000111',
+      serviceTitle: 'Ledger payment test',
+      date: '2026-12-24',
+      quoteAmount: 200,
+      depositAmount: 20,
+      bookingStatus: 'Confirmed'
+    }, 'ci-test');
+    const paymentInput = {
+      amount: 30,
+      component: 'additional_payment' as const,
+      eventDate: '2026-12-22',
+      paymentMethod: 'Mobile Money',
+      reference: 'TEST-REF-001',
+      notes: 'Emulator-only ledger test',
+      idempotencyKey: 'payment-test-key-001'
+    };
+    const recordedPayment = await database.recordBookingPayment(paymentBooking.id, paymentInput, 'ci-test');
+    assert.equal(recordedPayment.eventType, 'payment');
+    assert.equal(recordedPayment.amount, 30);
+    assert.ok(recordedPayment.requestFingerprint, 'payment event must persist its request fingerprint');
+    const paymentRetry = await database.recordBookingPayment(paymentBooking.id, paymentInput, 'ci-test');
+    assert.equal(paymentRetry.id, recordedPayment.id, 'idempotent payment retry must return the original event');
+    await assert.rejects(
+      () => database.recordBookingPayment(paymentBooking.id, { ...paymentInput, amount: 31 }, 'ci-test'),
+      (error: any) => error?.code === 'IDEMPOTENCY_CONFLICT',
+      'same idempotency key with changed amount must be rejected'
+    );
+    const paymentBookingAfter = await database.getBookingById(paymentBooking.id);
+    assert.equal(paymentBookingAfter?.additionalPayment, 30);
+    assert.equal(paymentBookingAfter?.totalPaid, 50);
+    const ledgerClientAfter = await database.getClients('ledger-payment@example.invalid');
+    assert.equal(ledgerClientAfter[0].totalRevenue, 50);
+    const ledgerEvents = await (database as any).firestore.collection('financialEvents')
+      .where('bookingId', '==', paymentBooking.id).get();
+    assert.equal(ledgerEvents.docs.length, 2, 'legacy deposit opening balance plus one payment event must be present');
+    assert.ok(ledgerEvents.docs.some((doc: any) => doc.data().eventType === 'opening_balance' && doc.data().amount === 20));
+
+    // Refunds must be immutable, idempotent, bounded by remaining collected cash,
+    // and atomically update booking and client revenue projections.
+    const refundInput = {
+      amount: 10,
+      eventDate: '2026-12-23',
+      paymentMethod: 'Mobile Money',
+      reference: 'TEST-REFUND-001',
+      notes: 'Emulator-only refund test',
+      idempotencyKey: 'refund-test-key-001'
+    };
+    const recordedRefund = await database.recordBookingRefund(paymentBooking.id, refundInput, 'ci-test');
+    assert.equal(recordedRefund.eventType, 'refund');
+    assert.equal(recordedRefund.amount, 10);
+    assert.ok(recordedRefund.requestFingerprint, 'refund event must persist its request fingerprint');
+    const refundRetry = await database.recordBookingRefund(paymentBooking.id, refundInput, 'ci-test');
+    assert.equal(refundRetry.id, recordedRefund.id, 'idempotent refund retry must return the original event');
+    await assert.rejects(
+      () => database.recordBookingRefund(paymentBooking.id, { ...refundInput, amount: 11 }, 'ci-test'),
+      (error: any) => error?.code === 'IDEMPOTENCY_CONFLICT',
+      'same refund idempotency key with changed amount must be rejected'
+    );
+    await assert.rejects(
+      () => database.recordBookingRefund(paymentBooking.id, { ...refundInput, amount: 41, idempotencyKey: 'refund-too-large-001' }, 'ci-test'),
+      (error: any) => error?.code === 'INVALID_FINANCIAL_VALUE',
+      'refund cannot exceed remaining collected balance'
+    );
+    const paymentBookingAfterRefund = await database.getBookingById(paymentBooking.id);
+    assert.equal(paymentBookingAfterRefund?.refundAmount, 10);
+    assert.equal(paymentBookingAfterRefund?.totalPaid, 40);
+    assert.equal(paymentBookingAfterRefund?.flaggedOverpayment, false);
+    const ledgerClientAfterRefund = await database.getClients('ledger-payment@example.invalid');
+    assert.equal(ledgerClientAfterRefund[0].totalRevenue, 40);
+    const ledgerEventsAfterRefund = await (database as any).firestore.collection('financialEvents')
+      .where('bookingId', '==', paymentBooking.id).get();
+    assert.equal(ledgerEventsAfterRefund.docs.length, 3, 'refund must append one event without duplicating prior entries');
+    const paymentHistory = await database.getFinancialTransactions({ search: 'Ledger payment test' });
+    const datedPayment = paymentHistory.find((item: any) => item.id === recordedPayment.id);
+    const datedRefund = paymentHistory.find((item: any) => item.id === recordedRefund.id);
+    assert.equal(datedPayment?.date, '2026-12-22', 'transaction history must use the immutable payment event date');
+    assert.equal(datedRefund?.date, '2026-12-23', 'transaction history must use the immutable refund event date');
+    assert.equal(paymentHistory.filter((item: any) => item.bookingId === paymentBooking.id && item.type !== 'booking_full').length, 3,
+      'ledger-backed bookings must not duplicate payment/refund rows from booking summary projections');
+
 
     const clientsAfterCreate = await database.getClients('finance-test@example.invalid');
     assert.equal(clientsAfterCreate.length, 1);
@@ -383,25 +483,40 @@ async function main() {
     }, 'ci-test');
 
     const dashboardStats = await database.getDashboardStats();
-    assert.equal(dashboardStats.totalRevenue, 335, 'active quotes and net retained cancelled payments contribute to total revenue');
-    assert.equal(dashboardStats.paidRevenue, 240, 'paid revenue is net of refunds, including cancelled bookings');
-    assert.equal(dashboardStats.outstandingRevenue, 145, 'receivables are summed per booking; cancelled unpaid quotes and overpayments do not distort them');
+    assert.equal(dashboardStats.totalRevenue, 535, 'active quotes and net retained cancelled payments contribute to total revenue');
+    assert.equal(dashboardStats.paidRevenue, 280, 'paid revenue is net of refunds, including cancelled bookings');
+    assert.equal(dashboardStats.outstandingRevenue, 305, 'receivables are summed per booking; cancelled unpaid quotes and overpayments do not distort them');
 
     const financeOverview = await database.getFinanceOverview('all');
-    assert.equal(financeOverview.totalRevenue, 240, 'finance overview must recognize net retained payments across active and cancelled bookings');
-    assert.equal(financeOverview.outstandingPayments, 145, 'finance overview must exclude cancelled receivables and isolate per-booking balances');
-    assert.equal(financeOverview.paidBookingsCount, 2, 'cancelled bookings must not inflate active paid-booking counts');
-    assert.equal(financeOverview.totalBookingsCount, 3, 'cancelled bookings must not inflate active booking counts');
-    assert.equal(financeOverview.depositRevenue, 240, 'deposit reporting must retain gross deposits separately from refunds');
-    assert.equal(financeOverview.additionalPaymentRevenue, 10);
-    assert.equal(financeOverview.refundedTotal, 10, 'refund reporting must include refunds on cancelled bookings');
+    assert.equal(financeOverview.totalRevenue, 280, 'finance overview must recognize net retained payments across active and cancelled bookings');
+    assert.equal(financeOverview.outstandingPayments, 305, 'finance overview must exclude cancelled receivables and isolate per-booking balances');
+    assert.equal(financeOverview.paidBookingsCount, 3, 'cancelled bookings must not inflate active paid-booking counts');
+    assert.equal(financeOverview.totalBookingsCount, 4, 'cancelled bookings must not inflate active booking counts');
+    assert.equal(financeOverview.depositRevenue, 260, 'deposit reporting must retain gross deposits separately from refunds');
+    assert.equal(financeOverview.additionalPaymentRevenue, 40);
+    assert.equal(financeOverview.refundedTotal, 20, 'refund reporting must include refunds on cancelled bookings');
 
     const financeAnalytics = await database.getFinanceAnalytics('all');
-    assert.equal(financeAnalytics.refundedTotal, 10, 'analytics must expose refunds separately');
+    assert.equal(financeAnalytics.refundedTotal, 20, 'analytics must expose refunds separately');
+
+    // Dated analytics buckets must follow immutable cash-movement dates, not
+    // the booking's scheduled date. Unknown legacy opening balances stay out
+    // of bounded daily buckets but remain visible in all-time totals.
+    const thisMonthAnalytics = await database.getFinanceAnalytics('this_month');
+    const allFinanceRows = await database.getFinancialTransactions();
+    for (const [day, label] of [['2026-12-22', 'Dec 22'], ['2026-12-23', 'Dec 23']]) {
+      const expectedNet = allFinanceRows
+        .filter(row => row.date === day && !row.legacyDateUnknown &&
+          ['deposit', 'final_payment', 'additional_payment', 'refund'].includes(row.type))
+        .reduce((sum, row) => sum + row.amount, 0);
+      const actualBucket = thisMonthAnalytics.revenueOverTime.find(row => row.date === label);
+      assert.equal(actualBucket?.revenue, expectedNet,
+        'daily analytics must reconcile to dated ledger cash movements for ' + day);
+    }
     const grossComponents = financeAnalytics.incomeComponents.reduce((sum, component) => sum + component.value, 0);
-    assert.equal(grossComponents, 250, 'payment components must remain gross of refunds');
+    assert.equal(grossComponents, 300, 'payment components must remain gross of refunds');
     const paidCollections = financeAnalytics.paidVsOutstanding.find(item => item.name === 'Paid Collections');
-    assert.equal(paidCollections?.value, 240, 'paid collections must remain net of refunds');
+    assert.equal(paidCollections?.value, 280, 'paid collections must remain net of refunds');
     assert.equal(grossComponents - financeAnalytics.refundedTotal, paidCollections?.value, 'gross payments less refunds must reconcile to net collections');
 
     await assert.rejects(
@@ -420,10 +535,42 @@ async function main() {
     }, 'ci-test');
     assert.equal(expense.amount, 20.5);
 
-    const updatedExpense = await database.updateExpense(expense.id, { amount: 25.75 }, 'ci-test');
-    assert.equal(updatedExpense?.amount, 25.75);
-    assert.equal(await database.deleteExpense(expense.id, 'ci-test'), true);
-    assert.equal(await database.getExpenseById(expense.id), null);
+    const expenseAdjustmentInput = {
+      amount: -5.5,
+      date: '2026-12-18',
+      reason: 'Correct duplicate receipt entry',
+      paymentMethod: 'Mobile Money',
+      reference: 'EXP-ADJ-001',
+      idempotencyKey: 'expense-adjustment-001'
+    };
+    const expenseAdjustment = await database.createExpenseAdjustment(expense.id, expenseAdjustmentInput, 'ci-test');
+    assert.equal(expenseAdjustment.amount, -5.5);
+    assert.ok(expenseAdjustment.requestFingerprint);
+    const adjustmentRetry = await database.createExpenseAdjustment(expense.id, expenseAdjustmentInput, 'ci-test');
+    assert.equal(adjustmentRetry.id, expenseAdjustment.id, 'same adjustment key must return the original event');
+    await assert.rejects(
+      () => database.createExpenseAdjustment(expense.id, { ...expenseAdjustmentInput, amount: -4 }, 'ci-test'),
+      (error: any) => error?.code === 'IDEMPOTENCY_CONFLICT',
+      'same adjustment key with changed details must be rejected'
+    );
+    await assert.rejects(
+      () => database.createExpenseAdjustment(expense.id, { ...expenseAdjustmentInput, amount: -30, idempotencyKey: 'expense-adjustment-002' }, 'ci-test'),
+      (error: any) => error?.code === 'INVALID_FINANCIAL_VALUE',
+      'expense adjustment cannot reduce the balance below zero'
+    );
+    const adjustments = await database.getExpenseAdjustments();
+    assert.equal(adjustments.filter(item => item.expenseId === expense.id).length, 1);
+    await assert.rejects(
+      () => database.updateExpense(expense.id, { amount: 25.75 }, 'ci-test'),
+      (error: any) => error?.code === 'FINANCIAL_RECORD_LOCKED',
+      'expense history must be corrected with append-only adjustments'
+    );
+    await assert.rejects(
+      () => database.deleteExpense(expense.id, 'ci-test'),
+      (error: any) => error?.code === 'FINANCIAL_RECORD_LOCKED',
+      'expense history must not be deleted'
+    );
+    assert.ok(await database.getExpenseById(expense.id), 'original expense must remain after correction');
 
     await assert.rejects(
       () => database.deleteBooking(booking.id, 'ci-test'),
@@ -734,7 +881,7 @@ async function main() {
     for (const action of ['Service Added', 'Service Updated', 'Service Deleted', 'Settings Updated', 'Currency Converted', 'Conversion History Clear Batch', 'Conversion History Cleared']) {
       assert.ok(auditLogs.some(log => log.action === action), 'missing transactional audit record: ' + action);
     }
-    for (const action of ['Booking Created', 'Booking Updated', 'Booking Deleted', 'Expense Created', 'Expense Updated', 'Expense Deleted', 'Inquiry Status Changed', 'Inquiry Deleted', 'Client Profile Updated', 'Admin Login', 'Password Changed', 'Revoke All Sessions', 'Admin Password Reset']) {
+    for (const action of ['Booking Created', 'Booking Updated', 'Booking Deleted', 'Expense Created', 'Expense Adjusted', 'Inquiry Status Changed', 'Inquiry Deleted', 'Client Profile Updated', 'Admin Login', 'Password Changed', 'Revoke All Sessions', 'Admin Password Reset']) {
       assert.ok(auditLogs.some(log => log.action === action), 'missing transactional audit record: ' + action);
     }
 

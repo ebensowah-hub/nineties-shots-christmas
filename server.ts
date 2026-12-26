@@ -48,6 +48,10 @@ function sendOperationError(res: Response, err: any, fallbackMessage: string): v
     res.status(503).json({ error: 'STORAGE_UNAVAILABLE', message: 'Durable storage is temporarily unavailable. No financial changes were accepted.' });
     return;
   }
+  if (code === 'IDEMPOTENCY_CONFLICT') {
+    res.status(409).json({ error: 'IDEMPOTENCY_CONFLICT', message: err.message || 'This idempotency key was already used with different request details.' });
+    return;
+  }
   if (code === 'INVALID_FINANCIAL_VALUE') {
     res.status(400).json({ error: 'VALIDATION_FAILED', message: err.message || 'Financial values are invalid.' });
     return;
@@ -62,6 +66,10 @@ function sendOperationError(res: Response, err: any, fallbackMessage: string): v
   }
   if (code === 'CLIENT_LINK_REVIEW_REQUIRED') {
     res.status(409).json({ error: 'CLIENT_LINK_REVIEW_REQUIRED', message: err.message || 'This legacy booking needs an explicit client-link review before deletion.' });
+    return;
+  }
+  if (code === 'QUOTE_AMENDMENT_REQUIRED') {
+    res.status(409).json({ error: 'QUOTE_AMENDMENT_REQUIRED', message: err.message || 'Use the client-approved quote amendment workflow to change a booking quote.' });
     return;
   }
   if (code === 'FINANCIAL_RECORD_LOCKED') {
@@ -781,6 +789,51 @@ async function startServer() {
     }
   });
 
+  app.post('/api/admin/bookings/:id/quote-amendments', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const amendment = await db.amendBookingQuote(req.params.id, {
+        newQuoteAmount: req.body.newQuoteAmount, reason: req.body.reason,
+        clientAccepted: req.body.clientAccepted, acceptanceChannel: req.body.acceptanceChannel,
+        idempotencyKey: req.body.idempotencyKey
+      }, req.adminUser!.username);
+      res.status(201).json(amendment);
+    } catch (err) {
+      sendOperationError(res, err, 'Failed to amend booking quote');
+    }
+  });
+  app.post('/api/admin/bookings/:id/payments', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const event = await db.recordBookingPayment(req.params.id, {
+        amount: req.body.amount,
+        component: req.body.component,
+        eventDate: req.body.eventDate,
+        paymentMethod: req.body.paymentMethod,
+        reference: req.body.reference,
+        notes: req.body.notes,
+        idempotencyKey: req.body.idempotencyKey
+      }, req.adminUser!.username);
+      res.status(201).json(event);
+    } catch (err) {
+      sendOperationError(res, err, 'Failed to record payment');
+    }
+  });
+
+  app.post('/api/admin/bookings/:id/refunds', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const event = await db.recordBookingRefund(req.params.id, {
+        amount: req.body.amount,
+        eventDate: req.body.eventDate,
+        paymentMethod: req.body.paymentMethod,
+        reference: req.body.reference,
+        notes: req.body.notes,
+        idempotencyKey: req.body.idempotencyKey
+      }, req.adminUser!.username);
+      res.status(201).json(event);
+    } catch (err) {
+      sendOperationError(res, err, 'Failed to record refund');
+    }
+  });
+
   app.delete('/api/admin/bookings/:id', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
     try {
       const success = await db.deleteBooking(req.params.id, req.adminUser!.username);
@@ -1134,6 +1187,27 @@ async function startServer() {
       sendOperationError(res, err, 'Failed to create expense entry');
     }
   });
+
+  app.post('/api/admin/expenses/:id/adjustments', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const adjustment = await db.createExpenseAdjustment(req.params.id, {
+        amount: req.body.amount,
+        date: req.body.date,
+        reason: req.body.reason,
+        paymentMethod: req.body.paymentMethod,
+        reference: req.body.reference,
+        notes: req.body.notes,
+        idempotencyKey: req.body.idempotencyKey
+      }, req.adminUser!.username);
+      res.status(201).json(adjustment);
+    } catch (err) {
+      sendOperationError(res, err, 'Failed to record expense adjustment');
+    }
+  });
+
+  app.get('/api/admin/expense-adjustments', requireAdminAuth, asyncRoute(async (_req: AuthenticatedRequest, res) => {
+    res.json(await db.getExpenseAdjustments());
+  }));
 
   app.get('/api/admin/expenses/:id', requireAdminAuth, asyncRoute(async (req: AuthenticatedRequest, res) => {
     const expense = await db.getExpenseById(req.params.id);
