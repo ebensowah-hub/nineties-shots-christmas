@@ -34,7 +34,8 @@ import {
   FinancialTransaction,
   FinanceAnalyticsData,
   FinancialEvent,
-  ExpenseAdjustment
+  ExpenseAdjustment,
+  BookingQuoteAmendment
 } from '../types';
 import { portfolioItems as defaultPortfolioItems, heroImage as defaultHero, photographerPortrait as defaultPortrait } from '../data/portfolioData';
 import { servicesData as defaultServices } from '../data/servicesData';
@@ -2203,6 +2204,71 @@ export class Database {
     });
   }
 
+  public async amendBookingQuote(
+    bookingId: string,
+    input: { newQuoteAmount: number; reason: string; clientAccepted: boolean; acceptanceChannel: 'WhatsApp' | 'Phone' | 'Email' | 'In person' | 'Other'; idempotencyKey: string },
+    adminUsername: string
+  ): Promise<BookingQuoteAmendment> {
+    const newQuoteAmount = roundNonNegativeMoney(input.newQuoteAmount, 'Revised quote');
+    const reason = String(input.reason || '').trim();
+    const idempotencyKey = String(input.idempotencyKey || '').trim();
+    const channels = ['WhatsApp', 'Phone', 'Email', 'In person', 'Other'];
+    if (reason.length < 10 || reason.length > 1000 || input.clientAccepted !== true || !channels.includes(input.acceptanceChannel) || idempotencyKey.length < 8 || idempotencyKey.length > 128) {
+      const error: any = new Error('A revised quote, reason, confirmed client acceptance, acceptance channel and idempotency key are required.');
+      error.code = 'INVALID_FINANCIAL_VALUE';
+      throw error;
+    }
+    const fingerprintPayload = { bookingId, newQuoteAmount, reason, clientAccepted: true, acceptanceChannel: input.acceptanceChannel };
+    const requestFingerprint = crypto.createHash('sha256').update(JSON.stringify(fingerprintPayload)).digest('hex');
+    const id = 'bqa_' + crypto.createHash('sha256').update(bookingId + ':quote-amendment:' + idempotencyKey).digest('hex').slice(0, 40);
+    const now = new Date().toISOString();
+    return this.runProductionTransaction(async (transaction, firestore) => {
+      const amendmentRef = firestore.collection('bookingQuoteAmendments').doc(id);
+      const existingSnap = await transaction.get(amendmentRef);
+      if (existingSnap.exists) {
+        const existing = existingSnap.data() as BookingQuoteAmendment;
+        if (existing.requestFingerprint !== requestFingerprint) {
+          const error: any = new Error('This amendment request key was already used with different details. No second amendment was recorded.');
+          error.code = 'IDEMPOTENCY_CONFLICT';
+          throw error;
+        }
+        return existing;
+      }
+      const bookingRef = firestore.collection('bookings').doc(bookingId);
+      const bookingSnap = await transaction.get(bookingRef);
+      if (!bookingSnap.exists) {
+        const error: any = new Error('Booking not found.');
+        error.code = 'RECORD_NOT_FOUND';
+        throw error;
+      }
+      const booking = bookingSnap.data() as Booking;
+      const previousQuoteAmount = roundNonNegativeMoney(booking.quoteAmount, 'Current quote');
+      if (newQuoteAmount === previousQuoteAmount) {
+        const error: any = new Error('The revised quote must be different from the current quote.');
+        error.code = 'INVALID_FINANCIAL_VALUE';
+        throw error;
+      }
+      const amendment: BookingQuoteAmendment = {
+        id, bookingId, bookingReference: booking.bookingReference, previousQuoteAmount, newQuoteAmount,
+        difference: Math.round((newQuoteAmount - previousQuoteAmount + Number.EPSILON) * 100) / 100,
+        currency: 'GHS', reason, clientAccepted: true, acceptanceChannel: input.acceptanceChannel,
+        acceptedAt: now, recordedAt: now, actor: adminUsername, idempotencyKey, requestFingerprint
+      };
+      const collected = roundNonNegativeMoney(Number(booking.depositAmount || 0) + Number(booking.additionalPayment || 0) + Number(booking.finalPayment || 0), 'Collected total');
+      const refunded = roundNonNegativeMoney(booking.refundAmount || 0, 'Refund total');
+      const totalPaid = Math.max(0, Math.round((collected - refunded + Number.EPSILON) * 100) / 100);
+      const audit = this.buildAuditLog('Booking Quote Amended', adminUsername, 'booking', bookingId, 'Changed agreed quote for ' + booking.bookingReference + ' from GH₵' + previousQuoteAmount.toFixed(2) + ' to GH₵' + newQuoteAmount.toFixed(2) + '. Reason: ' + reason + '. Client accepted via ' + input.acceptanceChannel + '.');
+      transaction.create(amendmentRef, sanitizeForFirestore(amendment));
+      transaction.update(bookingRef, {
+        quoteAmount: newQuoteAmount, totalPaid,
+        flaggedOverpayment: newQuoteAmount > 0 && totalPaid > newQuoteAmount,
+        paymentStatus: derivePaymentStatus(newQuoteAmount, collected, refunded, Number(booking.depositAmount || 0)),
+        updatedAt: now
+      });
+      transaction.set(firestore.collection('auditLogs').doc(audit.id), sanitizeForFirestore(audit));
+      return amendment;
+    });
+  }
   public async updateBooking(id: string, updates: Partial<Booking>, adminUsername: string): Promise<Booking | null> {
     const editableUpdates: Partial<Booking> = {};
     const editableFields: Array<keyof Booking> = [
