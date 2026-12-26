@@ -274,6 +274,29 @@ export function isDateInRange(dateStr: string, startDate?: string, endDate?: str
   return true;
 }
 
+function getBookingCashMovement(
+  booking: Booking,
+  events: FinancialEvent[],
+  startDate?: string,
+  endDate?: string
+): number {
+  if (events.length === 0) {
+    const bookingDate = booking.date || (booking.createdAt ? booking.createdAt.split('T')[0] : '');
+    return isDateInRange(bookingDate, startDate, endDate) ? Number(booking.totalPaid || 0) : 0;
+  }
+
+  return events.reduce((sum, event) => {
+    if (!['payment', 'refund', 'opening_balance'].includes(event.eventType)) return sum;
+    const dateUnknown = Boolean(event.legacyDateUnknown) || !event.eventDate;
+    const inRange = dateUnknown
+      ? !startDate && !endDate
+      : isDateInRange(event.eventDate!, startDate, endDate);
+    if (!inRange) return sum;
+    const amount = Number(event.amount || 0);
+    return sum + (event.eventType === 'refund' ? -amount : amount);
+  }, 0);
+}
+
 function getDefaultSettings(): DatabaseSchema['settings'] {
   return {
     brandName: defaultSiteConfig.brandName,
@@ -3579,21 +3602,53 @@ export class Database {
       const additional = Number(b.additionalPayment || 0);
       const refund = Number(b.refundAmount || 0);
       const bookingDateStr = b.date || (b.createdAt ? b.createdAt.split('T')[0] : '');
+      const bookingEvents = financialEventsByBooking.get(b.id) || [];
 
-      // Secondary calendar comparisons (always current month & current year lifetime metrics)
-      if (!isCancelled || paid > 0) {
-        if (bookingDateStr.startsWith(currentMonthKey)) {
-          revenueThisMonth += paid;
+      if (bookingEvents.length > 0) {
+        // Ledger-backed revenue follows the actual payment/refund date. Legacy
+        // opening balances have no provable date: include them only in unbounded
+        // all-time totals, never in a guessed month or year.
+        totalRevenue += getBookingCashMovement(b, bookingEvents, startDate, endDate);
+        revenueThisMonth += getBookingCashMovement(
+          b, bookingEvents, currentMonthKey + '-01', currentMonthKey + '-31'
+        );
+        revenueThisYear += getBookingCashMovement(
+          b, bookingEvents, currentYearKey + '-01-01', currentYearKey + '-12-31'
+        );
+
+        for (const event of bookingEvents) {
+          const dateUnknown = Boolean(event.legacyDateUnknown) || !event.eventDate;
+          const inRange = dateUnknown
+            ? !startDate && !endDate
+            : isDateInRange(event.eventDate!, startDate, endDate);
+          if (!inRange) continue;
+          if (event.eventType === 'refund') {
+            refundedTotal += Number(event.amount || 0);
+          } else if (event.eventType === 'payment' || event.eventType === 'opening_balance') {
+            const amount = Number(event.amount || 0);
+            if (event.component === 'deposit') depositRevenue += amount;
+            else if (event.component === 'final_payment') finalPaymentRevenue += amount;
+            else if (event.component === 'additional_payment') additionalPaymentRevenue += amount;
+          }
         }
-        if (bookingDateStr.startsWith(currentYearKey)) {
-          revenueThisYear += paid;
+
+        // Booking counts and outstanding balances remain tied to booking date,
+        // not the later date on which cash happened to move.
+        if (isDateInRange(bookingDateStr, startDate, endDate) && !isCancelled) {
+          totalBookingsCount += 1;
+          if (paid > 0) paidBookingsCount += 1;
+          outstandingPayments += Math.max(0, quote - paid);
         }
+        continue;
       }
 
-      // Check if within selected date filter
-      const inRange = isDateInRange(bookingDateStr, startDate, endDate);
-      if (!inRange) continue;
+      // Legacy bookings without ledger events retain booking-date projections.
+      if (!isCancelled || paid > 0) {
+        if (bookingDateStr.startsWith(currentMonthKey)) revenueThisMonth += paid;
+        if (bookingDateStr.startsWith(currentYearKey)) revenueThisYear += paid;
+      }
 
+      if (!isDateInRange(bookingDateStr, startDate, endDate)) continue;
       if (isCancelled) {
         if (paid > 0) {
           totalRevenue += paid;
@@ -3610,20 +3665,16 @@ export class Database {
         continue;
       }
 
-      // Active / Non-cancelled bookings
       totalBookingsCount += 1;
       if (paid > 0) {
         paidBookingsCount += 1;
         totalRevenue += paid;
       }
-
       depositRevenue += deposit;
       finalPaymentRevenue += finalP;
       additionalPaymentRevenue += additional;
       refundedTotal += refund;
-
-      const outstanding = Math.max(0, quote - paid);
-      outstandingPayments += outstanding;
+      outstandingPayments += Math.max(0, quote - paid);
     }
 
     let totalExpenses = 0;
