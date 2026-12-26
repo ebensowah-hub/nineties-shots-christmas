@@ -3854,13 +3854,10 @@ export class Database {
         const dayKey = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
         const label = `${monthNames[month]} ${String(day).padStart(2, '0')}`;
 
-        const dayRev = allBookings
-          .filter(b => b.bookingStatus !== 'Cancelled' || Number(b.totalPaid || 0) > 0)
-          .filter(b => {
-            const bDate = b.date || (b.createdAt ? b.createdAt.split('T')[0] : '');
-            return bDate === dayKey;
-          })
-          .reduce((sum, b) => sum + Number(b.totalPaid || 0), 0);
+        const dayRev = allBookings.reduce((sum, booking) => {
+          const events = financialEventsByBooking.get(booking.id) || [];
+          return sum + getBookingCashMovement(booking, events, dayKey, dayKey);
+        }, 0);
 
         const dayExp = allExpenses
           .filter(e => {
@@ -3889,13 +3886,10 @@ export class Database {
         const weekdayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
         const label = `${weekdayNames[d.getDay()]} ${monthNames[m]} ${String(dayNum).padStart(2, '0')}`;
 
-        const dayRev = allBookings
-          .filter(b => b.bookingStatus !== 'Cancelled' || Number(b.totalPaid || 0) > 0)
-          .filter(b => {
-            const bDate = b.date || (b.createdAt ? b.createdAt.split('T')[0] : '');
-            return bDate === dayKey;
-          })
-          .reduce((sum, b) => sum + Number(b.totalPaid || 0), 0);
+        const dayRev = allBookings.reduce((sum, booking) => {
+          const events = financialEventsByBooking.get(booking.id) || [];
+          return sum + getBookingCashMovement(booking, events, dayKey, dayKey);
+        }, 0);
 
         const dayExp = allExpenses
           .filter(e => {
@@ -3915,13 +3909,10 @@ export class Database {
       const dayKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
       const label = `Today (${monthNames[now.getMonth()]} ${now.getDate()})`;
 
-      const dayRev = allBookings
-        .filter(b => b.bookingStatus !== 'Cancelled' || Number(b.totalPaid || 0) > 0)
-        .filter(b => {
-          const bDate = b.date || (b.createdAt ? b.createdAt.split('T')[0] : '');
-          return bDate === dayKey;
-        })
-        .reduce((sum, b) => sum + Number(b.totalPaid || 0), 0);
+      const dayRev = allBookings.reduce((sum, booking) => {
+          const events = financialEventsByBooking.get(booking.id) || [];
+          return sum + getBookingCashMovement(booking, events, dayKey, dayKey);
+        }, 0);
 
       const dayExp = allExpenses
         .filter(e => {
