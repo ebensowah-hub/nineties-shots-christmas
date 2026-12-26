@@ -68,6 +68,10 @@ function sendOperationError(res: Response, err: any, fallbackMessage: string): v
     res.status(409).json({ error: 'CLIENT_LINK_REVIEW_REQUIRED', message: err.message || 'This legacy booking needs an explicit client-link review before deletion.' });
     return;
   }
+  if (code === 'QUOTE_AMENDMENT_REQUIRED') {
+    res.status(409).json({ error: 'QUOTE_AMENDMENT_REQUIRED', message: err.message || 'Use the client-approved quote amendment workflow to change a booking quote.' });
+    return;
+  }
   if (code === 'FINANCIAL_RECORD_LOCKED') {
     res.status(409).json({ error: 'FINANCIAL_RECORD_LOCKED', message: err.message || 'This booking has financial history and cannot be deleted.' });
     return;
