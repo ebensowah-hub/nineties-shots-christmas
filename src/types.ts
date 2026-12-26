@@ -311,6 +311,8 @@ export interface FinancialTransaction {
   bookingId?: string;
   bookingRef?: string;
   expenseId?: string;
+  /** True when the original cash-movement date was never recorded. */
+  legacyDateUnknown?: boolean;
 }
 
 export interface FinanceAnalyticsData {
