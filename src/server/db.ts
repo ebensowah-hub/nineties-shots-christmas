@@ -3772,13 +3772,10 @@ export class Database {
       const monthKey = `${y}-${String(m + 1).padStart(2, '0')}`;
       const monthLabel = `${monthNames[m]} ${y}`;
 
-      const mRevenue = allBookings
-        .filter(b => b.bookingStatus !== 'Cancelled' || Number(b.totalPaid || 0) > 0)
-        .filter(b => {
-          const bDate = b.date || (b.createdAt ? b.createdAt.split('T')[0] : '');
-          return bDate.startsWith(monthKey);
-        })
-        .reduce((sum, b) => sum + Number(b.totalPaid || 0), 0);
+      const mRevenue = allBookings.reduce((sum, booking) => {
+          const events = financialEventsByBooking.get(booking.id) || [];
+          return sum + getBookingCashMovement(booking, events, monthKey + '-01', monthKey + '-31');
+        }, 0);
 
       const mExpenses = allExpenses
         .filter(e => {
@@ -3805,13 +3802,10 @@ export class Database {
         const monthKey = `${year}-${String(m + 1).padStart(2, '0')}`;
         const label = `${monthNames[m]} ${year}`;
 
-        const mRevenue = allBookings
-          .filter(b => b.bookingStatus !== 'Cancelled' || Number(b.totalPaid || 0) > 0)
-          .filter(b => {
-            const bDate = b.date || (b.createdAt ? b.createdAt.split('T')[0] : '');
-            return bDate.startsWith(monthKey);
-          })
-          .reduce((sum, b) => sum + Number(b.totalPaid || 0), 0);
+        const mRevenue = allBookings.reduce((sum, booking) => {
+          const events = financialEventsByBooking.get(booking.id) || [];
+          return sum + getBookingCashMovement(booking, events, monthKey + '-01', monthKey + '-31');
+        }, 0);
 
         const mExpenses = allExpenses
           .filter(e => {
@@ -3925,13 +3919,10 @@ export class Database {
         const monthKey = `${y}-${String(m + 1).padStart(2, '0')}`;
         const label = `${monthNames[m]} ${y}`;
 
-        const mRevenue = allBookings
-          .filter(b => b.bookingStatus !== 'Cancelled' || Number(b.totalPaid || 0) > 0)
-          .filter(b => {
-            const bDate = b.date || (b.createdAt ? b.createdAt.split('T')[0] : '');
-            return bDate.startsWith(monthKey);
-          })
-          .reduce((sum, b) => sum + Number(b.totalPaid || 0), 0);
+        const mRevenue = allBookings.reduce((sum, booking) => {
+          const events = financialEventsByBooking.get(booking.id) || [];
+          return sum + getBookingCashMovement(booking, events, monthKey + '-01', monthKey + '-31');
+        }, 0);
 
         const mExpenses = allExpenses
           .filter(e => {
@@ -3955,13 +3946,10 @@ export class Database {
         const monthKey = `${y}-${String(m + 1).padStart(2, '0')}`;
         const label = `${monthNames[m]} ${y}`;
 
-        const mRevenue = allBookings
-          .filter(b => b.bookingStatus !== 'Cancelled' || Number(b.totalPaid || 0) > 0)
-          .filter(b => {
-            const bDate = b.date || (b.createdAt ? b.createdAt.split('T')[0] : '');
-            return bDate.startsWith(monthKey);
-          })
-          .reduce((sum, b) => sum + Number(b.totalPaid || 0), 0);
+        const mRevenue = allBookings.reduce((sum, booking) => {
+          const events = financialEventsByBooking.get(booking.id) || [];
+          return sum + getBookingCashMovement(booking, events, monthKey + '-01', monthKey + '-31');
+        }, 0);
 
         const mExpenses = allExpenses
           .filter(e => {
@@ -3985,21 +3973,21 @@ export class Database {
 
     for (const b of allBookings) {
       const isCancelled = b.bookingStatus === 'Cancelled';
-      const paid = Number(b.totalPaid || 0);
-      if (isCancelled && paid === 0) continue;
-
       const bookingDateStr = b.date || (b.createdAt ? b.createdAt.split('T')[0] : '');
-      if (!isDateInRange(bookingDateStr, startDate, endDate)) continue;
+      const events = financialEventsByBooking.get(b.id) || [];
+      const hasEventInRange = events.some(event => {
+        const dateUnknown = Boolean(event.legacyDateUnknown) || !event.eventDate;
+        return dateUnknown ? !startDate && !endDate : isDateInRange(event.eventDate!, startDate, endDate);
+      });
+      if (events.length > 0 ? !hasEventInRange : !isDateInRange(bookingDateStr, startDate, endDate)) continue;
 
+      const bookingRevenue = getBookingCashMovement(b, events, startDate, endDate);
+      if (isCancelled && bookingRevenue === 0 && events.length === 0) continue;
       const srv = b.serviceTitle || 'Editorial Shoot';
-      if (!serviceMap[srv]) {
-        serviceMap[srv] = { revenue: 0, count: 0 };
-      }
-      serviceMap[srv].revenue += paid;
-      if (!isCancelled) {
-        serviceMap[srv].count += 1;
-      }
-      totalServiceRevenue += paid;
+      if (!serviceMap[srv]) serviceMap[srv] = { revenue: 0, count: 0 };
+      serviceMap[srv].revenue += bookingRevenue;
+      if (!isCancelled && isDateInRange(bookingDateStr, startDate, endDate)) serviceMap[srv].count += 1;
+      totalServiceRevenue += bookingRevenue;
     }
 
     const revenueByService: FinanceAnalyticsData['revenueByService'] = Object.entries(serviceMap)
@@ -4048,11 +4036,22 @@ export class Database {
       const isCancelled = b.bookingStatus === 'Cancelled';
       const quote = Number(b.quoteAmount || 0);
       const paid = Number(b.totalPaid || 0);
-      if (isCancelled && paid === 0) continue;
-
       const bookingDateStr = b.date || (b.createdAt ? b.createdAt.split('T')[0] : '');
+      const events = financialEventsByBooking.get(b.id) || [];
+      if (events.length > 0) {
+        paidTotal += getBookingCashMovement(b, events, startDate, endDate);
+        if (!isCancelled && isDateInRange(bookingDateStr, startDate, endDate)) {
+          if (paid >= quote && quote > 0) paidCount++;
+          const out = Math.max(0, quote - paid);
+          if (out > 0) {
+            outstandingTotal += out;
+            outstandingCount++;
+          }
+        }
+        continue;
+      }
+      if (isCancelled && paid === 0) continue;
       if (!isDateInRange(bookingDateStr, startDate, endDate)) continue;
-
       paidTotal += paid;
       if (!isCancelled) {
         if (paid >= quote && quote > 0) paidCount++;
@@ -4079,13 +4078,27 @@ export class Database {
       const isCancelled = b.bookingStatus === 'Cancelled';
       const paid = Number(b.totalPaid || 0);
       const refund = Number(b.refundAmount || 0);
-      if (isCancelled && paid === 0 && refund === 0) continue;
-
       const bookingDateStr = b.date || (b.createdAt ? b.createdAt.split('T')[0] : '');
+      const events = financialEventsByBooking.get(b.id) || [];
+      if (events.length > 0) {
+        for (const event of events) {
+          const dateUnknown = Boolean(event.legacyDateUnknown) || !event.eventDate;
+          const inRange = dateUnknown
+            ? !startDate && !endDate
+            : isDateInRange(event.eventDate!, startDate, endDate);
+          if (!inRange) continue;
+          if (event.eventType === 'refund') refundedTotal += Number(event.amount || 0);
+          else if (event.eventType === 'payment' || event.eventType === 'opening_balance') {
+            const amount = Number(event.amount || 0);
+            if (event.component === 'deposit') totalDeposits += amount;
+            else if (event.component === 'final_payment') totalFinal += amount;
+            else if (event.component === 'additional_payment') totalAdditional += amount;
+          }
+        }
+        continue;
+      }
+      if (isCancelled && paid === 0 && refund === 0) continue;
       if (!isDateInRange(bookingDateStr, startDate, endDate)) continue;
-
-      // Components are intentionally gross payment amounts. Refunds are exposed
-      // separately so gross components can be reconciled to net collections.
       totalDeposits += Number(b.depositAmount || 0);
       totalFinal += Number(b.finalPayment || 0);
       totalAdditional += Number(b.additionalPayment || 0);
