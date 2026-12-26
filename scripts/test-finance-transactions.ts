@@ -102,6 +102,20 @@ async function main() {
     await database.init();
     assert.equal(await database.isHealthy(), true, 'Firestore emulator should be healthy');
 
+    // Strict Firestore startup must not require a writable local JSON path.
+    // /dev/null is a file on Linux, so attempting to create a child file fails.
+    const previousDbFilePath = process.env.DB_FILE_PATH;
+    process.env.DB_FILE_PATH = '/dev/null/nineties-shots-unwritable/db.json';
+    try {
+      const firestoreOnlyStartup = new Database();
+      await firestoreOnlyStartup.init();
+      assert.equal(await firestoreOnlyStartup.isHealthy(), true,
+        'strict Firestore startup must succeed when the local JSON path cannot be written');
+    } finally {
+      if (previousDbFilePath === undefined) delete process.env.DB_FILE_PATH;
+      else process.env.DB_FILE_PATH = previousDbFilePath;
+    }
+
     const storageErrorResponse: any = {
       statusCode: 0,
       body: null,
@@ -484,6 +498,21 @@ async function main() {
 
     const financeAnalytics = await database.getFinanceAnalytics('all');
     assert.equal(financeAnalytics.refundedTotal, 20, 'analytics must expose refunds separately');
+
+    // Dated analytics buckets must follow immutable cash-movement dates, not
+    // the booking's scheduled date. Unknown legacy opening balances stay out
+    // of bounded daily buckets but remain visible in all-time totals.
+    const thisMonthAnalytics = await database.getFinanceAnalytics('this_month');
+    const allFinanceRows = await database.getFinancialTransactions();
+    for (const [day, label] of [['2026-12-22', 'Dec 22'], ['2026-12-23', 'Dec 23']]) {
+      const expectedNet = allFinanceRows
+        .filter(row => row.date === day && !row.legacyDateUnknown &&
+          ['deposit', 'final_payment', 'additional_payment', 'refund'].includes(row.type))
+        .reduce((sum, row) => sum + row.amount, 0);
+      const actualBucket = thisMonthAnalytics.revenueOverTime.find(row => row.date === label);
+      assert.equal(actualBucket?.revenue, expectedNet,
+        'daily analytics must reconcile to dated ledger cash movements for ' + day);
+    }
     const grossComponents = financeAnalytics.incomeComponents.reduce((sum, component) => sum + component.value, 0);
     assert.equal(grossComponents, 300, 'payment components must remain gross of refunds');
     const paidCollections = financeAnalytics.paidVsOutstanding.find(item => item.name === 'Paid Collections');
