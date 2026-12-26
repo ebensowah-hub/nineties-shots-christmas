@@ -400,6 +400,24 @@ export interface FinancialEvent {
   legacyDateUnknown?: boolean;
 }
 
+/** Immutable, client-approved change to a booking's agreed GHS quote. */
+export interface BookingQuoteAmendment {
+  id: string;
+  bookingId: string;
+  bookingReference: string;
+  previousQuoteAmount: number;
+  newQuoteAmount: number;
+  difference: number;
+  currency: 'GHS';
+  reason: string;
+  clientAccepted: true;
+  acceptanceChannel: 'WhatsApp' | 'Phone' | 'Email' | 'In person' | 'Other';
+  acceptedAt: string;
+  recordedAt: string;
+  actor: string;
+  idempotencyKey: string;
+  requestFingerprint: string;
+}
 /** Immutable signed correction to an original expense record. */
 export interface ExpenseAdjustment {
   id: string;
