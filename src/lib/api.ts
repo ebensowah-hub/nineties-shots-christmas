@@ -10,6 +10,7 @@ import {
   SiteConfig,
   AuditLog,
   FinancialEvent,
+  BookingQuoteAmendment,
   InquiryStatus,
   BookingStatus,
   PaymentStatus,
@@ -386,6 +387,23 @@ export async function updateAdminBooking(id: string, updates: Partial<Booking>):
   return res.json();
 }
 
+export async function amendAdminBookingQuote(id: string, input: {
+  newQuoteAmount: number;
+  reason: string;
+  clientAccepted: true;
+  acceptanceChannel: 'WhatsApp' | 'Phone' | 'Email' | 'In person' | 'Other';
+  idempotencyKey: string;
+}): Promise<BookingQuoteAmendment> {
+  const res = await fetch('/api/admin/bookings/' + encodeURIComponent(id) + '/quote-amendments', {
+    method: 'POST', headers: getAuthHeaders(), body: JSON.stringify(input)
+  });
+  let data: any;
+  try { data = await res.json(); }
+  catch { throw new Error(res.ok ? 'Amendment response was unreadable; it may have committed. Retry with the same details and idempotency key.' : 'Failed to amend quote; verify the result before retrying with the same idempotency key.'); }
+  if (!res.ok) throw new Error(data.message || data.error || 'Failed to amend booking quote');
+  if (!data || typeof data.id !== 'string') throw new Error('Amendment response was invalid; it may have committed. Retry with the same details and idempotency key.');
+  return data;
+}
 export async function recordBookingPayment(id: string, input: {
   amount: number;
   component: 'deposit' | 'additional_payment' | 'final_payment';
