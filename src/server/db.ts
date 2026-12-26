@@ -2249,7 +2249,12 @@ export class Database {
         throw error;
       }
       const amendment: BookingQuoteAmendment = {
-        id, bookingId, bookingReference: booking.bookingReference, previousQuoteAmount, newQuoteAmount,
+        id, bookingId, bookingReference: booking.bookingReference, previousQuoteAmount,
+        previousOriginalAmount: booking.originalAmount,
+        previousOriginalCurrency: booking.originalCurrency,
+        previousExchangeRate: booking.exchangeRate,
+        previousRateType: booking.rateType,
+        newQuoteAmount,
         difference: Math.round((newQuoteAmount - previousQuoteAmount + Number.EPSILON) * 100) / 100,
         currency: 'GHS', reason, clientAccepted: true, acceptanceChannel: input.acceptanceChannel,
         acceptedAt: now, recordedAt: now, actor: adminUsername, idempotencyKey, requestFingerprint
@@ -2260,7 +2265,9 @@ export class Database {
       const audit = this.buildAuditLog('Booking Quote Amended', adminUsername, 'booking', bookingId, 'Changed agreed quote for ' + booking.bookingReference + ' from GH₵' + previousQuoteAmount.toFixed(2) + ' to GH₵' + newQuoteAmount.toFixed(2) + '. Reason: ' + reason + '. Client accepted via ' + input.acceptanceChannel + '.');
       transaction.create(amendmentRef, sanitizeForFirestore(amendment));
       transaction.update(bookingRef, {
-        quoteAmount: newQuoteAmount, totalPaid,
+        quoteAmount: newQuoteAmount,
+        originalAmount: null, originalCurrency: null, exchangeRate: null, rateType: null, convertedAt: null,
+        totalPaid,
         flaggedOverpayment: newQuoteAmount > 0 && totalPaid > newQuoteAmount,
         paymentStatus: derivePaymentStatus(newQuoteAmount, collected, refunded, Number(booking.depositAmount || 0)),
         updatedAt: now
