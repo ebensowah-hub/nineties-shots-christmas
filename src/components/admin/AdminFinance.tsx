@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   FinanceOverviewStats,
   FinanceAnalyticsData,
@@ -126,6 +126,14 @@ export const AdminFinance: React.FC<AdminFinanceProps> = ({ bookings, onRefreshA
   const [adjustmentMethod, setAdjustmentMethod] = useState<PaymentMethod>('Mobile Money');
   const [adjustmentReference, setAdjustmentReference] = useState<string>('');
   const [adjustmentKey, setAdjustmentKey] = useState<string>('');
+  const pendingAdjustmentRequests = useRef<Record<string, {
+    idempotencyKey: string;
+    amount: string;
+    date: string;
+    reason: string;
+    paymentMethod: PaymentMethod;
+    reference: string;
+  }>>({});
 
   // Expense Form Fields
   const [formDate, setFormDate] = useState<string>(new Date().toISOString().split('T')[0]);
@@ -199,14 +207,15 @@ export const AdminFinance: React.FC<AdminFinanceProps> = ({ bookings, onRefreshA
 
   // Corrections are appended as signed events; the original expense is never edited.
   const handleOpenEditExpense = (expense: Expense) => {
+    const pending = pendingAdjustmentRequests.current[expense.id];
     setAdjustingExpense(expense);
     setActionError(null);
-    setAdjustmentAmount('');
-    setAdjustmentDate(new Date().toISOString().split('T')[0]);
-    setAdjustmentReason('');
-    setAdjustmentMethod('Mobile Money');
-    setAdjustmentReference('');
-    setAdjustmentKey(crypto.randomUUID());
+    setAdjustmentAmount(pending?.amount || '');
+    setAdjustmentDate(pending?.date || new Date().toISOString().split('T')[0]);
+    setAdjustmentReason(pending?.reason || '');
+    setAdjustmentMethod(pending?.paymentMethod || 'Mobile Money');
+    setAdjustmentReference(pending?.reference || '');
+    setAdjustmentKey(pending?.idempotencyKey || '');
   };
 
   const handleSaveExpenseAdjustment = async (e: React.FormEvent) => {
@@ -216,24 +225,48 @@ export const AdminFinance: React.FC<AdminFinanceProps> = ({ bookings, onRefreshA
       setActionError('Enter a non-zero signed correction and a reason.');
       return;
     }
+    const expenseId = adjustingExpense.id;
+    const pending = pendingAdjustmentRequests.current[expenseId];
+    const proposed = {
+      amount: adjustmentAmount,
+      date: adjustmentDate,
+      reason: adjustmentReason.trim(),
+      paymentMethod: adjustmentMethod,
+      reference: adjustmentReference.trim()
+    };
+    if (pending && (
+      pending.amount !== proposed.amount ||
+      pending.date !== proposed.date ||
+      pending.reason !== proposed.reason ||
+      pending.paymentMethod !== proposed.paymentMethod ||
+      pending.reference !== proposed.reference
+    )) {
+      setActionError('A previous correction attempt may have been committed. Retry with the exact same details, or contact support before starting a different correction.');
+      return;
+    }
+    const idempotencyKey = pending?.idempotencyKey || adjustmentKey || crypto.randomUUID();
+    pendingAdjustmentRequests.current[expenseId] = { ...proposed, idempotencyKey };
+    setAdjustmentKey(idempotencyKey);
     try {
       setFormSubmitting(true);
       setActionError(null);
-      await createAdminExpenseAdjustment(adjustingExpense.id, {
+      await createAdminExpenseAdjustment(expenseId, {
         amount,
         date: adjustmentDate,
         reason: adjustmentReason.trim(),
         paymentMethod: adjustmentMethod,
         reference: adjustmentReference.trim() || undefined,
-        idempotencyKey: adjustmentKey
+        idempotencyKey
       });
+      delete pendingAdjustmentRequests.current[expenseId];
+      setAdjustmentKey('');
       setAdjustingExpense(null);
       setActionSuccess('Expense correction recorded. Original expense history remains unchanged.');
       await loadFinanceData(false);
       if (onRefreshAll) onRefreshAll();
       setTimeout(() => setActionSuccess(null), 4000);
     } catch (err: any) {
-      setActionError(err.message || 'Failed to record expense correction. Retry using the same open form.');
+      setActionError(err.message || 'Failed to record expense correction. Retry using the same details; the request identity is retained if you close and reopen this form.');
     } finally {
       setFormSubmitting(false);
     }
@@ -331,8 +364,8 @@ export const AdminFinance: React.FC<AdminFinanceProps> = ({ bookings, onRefreshA
   const filteredTransactions = useMemo(() => {
     return transactions.filter(t => {
       if (txTypeFilter !== 'all') {
-        if (txTypeFilter === 'income' && (t.type === 'expense' || t.type === 'refund')) return false;
-        if (txTypeFilter === 'expense' && t.type !== 'expense') return false;
+        if (txTypeFilter === 'income' && (t.type === 'expense' || t.type === 'refund' || t.type === 'adjustment')) return false;
+        if (txTypeFilter === 'expense' && t.type !== 'expense' && t.type !== 'adjustment') return false;
         if (txTypeFilter !== 'income' && txTypeFilter !== 'expense' && t.type !== txTypeFilter) return false;
       }
       if (txStatusFilter !== 'all' && t.status.toLowerCase() !== txStatusFilter.toLowerCase()) {
@@ -1132,7 +1165,7 @@ export const AdminFinance: React.FC<AdminFinanceProps> = ({ bookings, onRefreshA
                           </td>
                           <td className="p-4 whitespace-nowrap">
                             <span className={`px-2 py-0.5 text-[9px] uppercase font-bold border ${
-                              tx.type === 'expense'
+                              (tx.type === 'expense' || tx.type === 'adjustment')
                                 ? 'bg-rose-950/60 text-rose-400 border-rose-900'
                                 : tx.type === 'refund'
                                 ? 'bg-orange-950/60 text-orange-400 border-orange-900'
