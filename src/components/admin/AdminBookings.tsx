@@ -19,7 +19,7 @@ import {
   RefreshCw
 } from 'lucide-react';
 import { SUPPORTED_CURRENCIES, formatGHS, getCurrencyConfig, calculateGHSConversion } from '../../lib/currency';
-import { getExchangeRates, recordBookingPayment, recordBookingRefund } from '../../lib/api';
+import { getExchangeRates, recordBookingPayment, recordBookingRefund, amendAdminBookingQuote } from '../../lib/api';
 
 interface AdminBookingsProps {
   bookings: Booking[];
@@ -80,6 +80,7 @@ export const AdminBookings: React.FC<AdminBookingsProps> = ({
   const [newNotes, setNewNotes] = useState('');
   const [actionLoading, setActionLoading] = useState(false);
   const pendingLedgerKeys = useRef<Record<string, string>>({});
+  const pendingQuoteAmendments = useRef<Record<string, { idempotencyKey: string; input: { newQuoteAmount: number; reason: string; clientAccepted: true; acceptanceChannel: 'WhatsApp' | 'Phone' | 'Email' | 'In person' | 'Other' } }>>({});
 
   const [editNotes, setEditNotes] = useState('');
 
@@ -184,6 +185,34 @@ export const AdminBookings: React.FC<AdminBookingsProps> = ({
       window.alert(kind === 'payment' ? 'Payment recorded.' : 'Refund recorded.');
     } catch (error) { window.alert(error instanceof Error ? error.message : 'Could not record ledger entry. Retry with the same details; the idempotency key will be reused.'); }
     finally { setActionLoading(false); }
+  };
+  const submitQuoteAmendment = async () => {
+    if (!selectedBooking || actionLoading) return;
+    const bookingId = selectedBooking.id;
+    let pending = pendingQuoteAmendments.current[bookingId];
+    if (!pending) {
+      const amountText = window.prompt('Enter the new agreed quote in GH₵:', String(selectedBooking.quoteAmount || 0));
+      if (amountText === null) return;
+      const newQuoteAmount = Number(amountText);
+      if (!Number.isFinite(newQuoteAmount) || newQuoteAmount < 0) { window.alert('Enter a valid revised quote amount.'); return; }
+      const reason = window.prompt('Why is the booking price changing? (Required)') || '';
+      if (reason.trim().length < 10) { window.alert('Please provide a reason of at least 10 characters.'); return; }
+      if (!window.confirm('Has the client explicitly agreed to this revised price? Continue only after the client has accepted.')) return;
+      const channels = ['WhatsApp', 'Phone', 'Email', 'In person', 'Other'] as const;
+      const acceptanceChannel = window.prompt('How did the client accept? (WhatsApp, Phone, Email, In person, Other):', 'WhatsApp');
+      if (!acceptanceChannel || !channels.includes(acceptanceChannel as any)) { window.alert('Choose a valid client-acceptance channel.'); return; }
+      pending = { idempotencyKey: crypto.randomUUID(), input: { newQuoteAmount, reason: reason.trim(), clientAccepted: true, acceptanceChannel: acceptanceChannel as typeof channels[number] } };
+      pendingQuoteAmendments.current[bookingId] = pending;
+    }
+    try {
+      setActionLoading(true);
+      await amendAdminBookingQuote(bookingId, { ...pending.input, idempotencyKey: pending.idempotencyKey });
+      delete pendingQuoteAmendments.current[bookingId];
+      await onRefreshAll?.();
+      window.alert('The client-approved quote amendment was recorded.');
+    } catch (error) {
+      window.alert(error instanceof Error ? error.message + ' Retry without changing the amendment details.' : 'Could not record the quote amendment. Retry without changing its details.');
+    } finally { setActionLoading(false); }
   };
   const handleStatusChange = async (newStatus: BookingStatus) => {
     if (!selectedBooking) return;
@@ -707,6 +736,7 @@ export const AdminBookings: React.FC<AdminBookingsProps> = ({
                 </div>
                 {selectedBooking.originalCurrency && selectedBooking.originalCurrency !== 'GHS' && <div className="text-[10px] text-neutral-400">Original quote: {selectedBooking.originalCurrency} {selectedBooking.originalAmount?.toLocaleString('en-US', { minimumFractionDigits: 2 })} · Rate: {selectedBooking.exchangeRate?.toFixed(4)} GHS ({selectedBooking.rateType || 'live'})</div>}
                 <p className="text-[10px] leading-relaxed text-neutral-400">Payments and refunds are immutable ledger entries. Use these actions instead of editing historical totals. If a request has an uncertain result, retry with the same details; its idempotency key is retained until success.</p>
+                <button disabled={actionLoading} onClick={submitQuoteAmendment} className="w-full py-2.5 border border-amber-700 text-amber-200 font-bold uppercase tracking-wider text-xs disabled:opacity-50">Amend agreed price</button>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <button disabled={actionLoading} onClick={() => submitLedgerEntry('payment')} className="py-2.5 bg-white text-black font-bold uppercase tracking-wider text-xs disabled:opacity-50">Record payment</button>
                   <button disabled={actionLoading} onClick={() => submitLedgerEntry('refund')} className="py-2.5 border border-rose-800 text-rose-300 font-bold uppercase tracking-wider text-xs disabled:opacity-50">Record refund</button>
