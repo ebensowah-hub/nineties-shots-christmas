@@ -785,6 +785,18 @@ async function startServer() {
     }
   });
 
+  app.post('/api/admin/bookings/:id/quote-amendments', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const amendment = await db.amendBookingQuote(req.params.id, {
+        newQuoteAmount: req.body.newQuoteAmount, reason: req.body.reason,
+        clientAccepted: req.body.clientAccepted, acceptanceChannel: req.body.acceptanceChannel,
+        idempotencyKey: req.body.idempotencyKey
+      }, req.adminUser!.username);
+      res.status(201).json(amendment);
+    } catch (err) {
+      sendOperationError(res, err, 'Failed to amend booking quote');
+    }
+  });
   app.post('/api/admin/bookings/:id/payments', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
     try {
       const event = await db.recordBookingPayment(req.params.id, {
