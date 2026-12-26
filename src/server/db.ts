@@ -320,6 +320,7 @@ export class Database {
   private app: adminApp.App | null = null;
   private initialized: boolean = false;
   private firestoreAvailable: boolean = true;
+  private localBatchActive: boolean = false;
   private dbFilePath: string = '';
   private localStore: DatabaseSchema = {
     adminUsers: [],
@@ -618,9 +619,29 @@ export class Database {
                 throw error;
               }
             }
-            // Local-only batch writes are permitted only outside production.
+            // Stage all non-production mirror/local writes and persist them as
+            // one atomic JSON replacement. If Firestore already committed the
+            // batch, a local mirror failure must not turn that durable success
+            // into a reported failure.
             if (!isProduction) {
-              for (const op of operations) await op();
+              const previousStore = self.localStore;
+              self.localStore = JSON.parse(JSON.stringify(previousStore));
+              self.localBatchActive = true;
+              try {
+                for (const op of operations) await op();
+                self.localBatchActive = false;
+                try {
+                  self.saveLocalStore();
+                } catch (localError) {
+                  self.localStore = previousStore;
+                  if (!realBatch) throw localError;
+                  console.warn('[DB] Firestore batch committed, but its non-authoritative local mirror could not be persisted.');
+                }
+              } catch (error) {
+                self.localBatchActive = false;
+                self.localStore = previousStore;
+                throw error;
+              }
             }
           }
         };
@@ -649,7 +670,7 @@ export class Database {
             const previousList = (self.localStore as any)[colName];
             (self.localStore as any)[colName] = newList;
             try {
-              self.saveLocalStore();
+              if (!self.localBatchActive) self.saveLocalStore();
             } catch (error) {
               (self.localStore as any)[colName] = previousList;
               throw error;
@@ -728,7 +749,7 @@ export class Database {
                 const previousSettings = self.localStore.settings;
                 self.localStore.settings = { ...previousSettings, ...cleanData };
                 try {
-                  self.saveLocalStore();
+                  if (!self.localBatchActive) self.saveLocalStore();
                 } catch (error) {
                   self.localStore.settings = previousSettings;
                   throw error;
@@ -770,7 +791,7 @@ export class Database {
                 const previousSettings = self.localStore.settings;
                 self.localStore.settings = { ...previousSettings, ...cleanData };
                 try {
-                  self.saveLocalStore();
+                  if (!self.localBatchActive) self.saveLocalStore();
                 } catch (error) {
                   self.localStore.settings = previousSettings;
                   throw error;
