@@ -406,6 +406,10 @@ export interface BookingQuoteAmendment {
   bookingId: string;
   bookingReference: string;
   previousQuoteAmount: number;
+  previousOriginalAmount?: number;
+  previousOriginalCurrency?: string;
+  previousExchangeRate?: number;
+  previousRateType?: 'live' | 'manual' | 'manual-flagged';
   newQuoteAmount: number;
   difference: number;
   currency: 'GHS';
