@@ -330,30 +330,7 @@ async function main() {
     assert.equal(paymentHistory.filter((item: any) => item.bookingId === paymentBooking.id && item.type !== 'booking_full').length, 3,
       'ledger-backed bookings must not duplicate payment/refund rows from booking summary projections');
 
-    // Quote amendments must calculate the balance from immutable ledger events,
-    // even if a stale writer has left the booking's financial summary out of sync.
-    await (database as any).firestore.collection('bookings').doc(paymentBooking.id).update({
-      depositAmount: 0,
-      additionalPayment: 0,
-      finalPayment: 0,
-      refundAmount: 0,
-      totalPaid: 0
-    });
-    const ledgerBackedAmendment = await database.amendBookingQuote(paymentBooking.id, {
-      newQuoteAmount: 30,
-      reason: 'Client approved revised package after scope discussion',
-      clientAccepted: true,
-      acceptanceChannel: 'WhatsApp',
-      idempotencyKey: 'quote-amendment-ledger-001'
-    }, 'ci-test');
-    assert.equal(ledgerBackedAmendment.previousQuoteAmount, 200);
-    const bookingAfterLedgerAmendment = await database.getBookingById(paymentBooking.id);
-    assert.equal(bookingAfterLedgerAmendment?.totalPaid, 40,
-      'quote amendment must restore net paid from immutable payment and refund events, not stale projections');
-    assert.equal(bookingAfterLedgerAmendment?.flaggedOverpayment, true,
-      'quote amendment must flag ledger-backed cash above the revised quote');
-    assert.equal(bookingAfterLedgerAmendment?.paymentStatus, 'Paid',
-      'quote amendment must derive payment status from ledger-backed cash totals');
+
 
 
     const clientsAfterCreate = await database.getClients('finance-test@example.invalid');
@@ -1028,6 +1005,31 @@ async function main() {
     } finally {
       process.env.FORCE_PRODUCTION_STORAGE_GUARD_TEST = 'true';
     }
+
+    // Quote amendments must calculate the balance from immutable ledger events,
+    // even if a stale writer has left the booking's financial summary out of sync.
+    await (database as any).firestore.collection('bookings').doc(paymentBooking.id).update({
+      depositAmount: 0,
+      additionalPayment: 0,
+      finalPayment: 0,
+      refundAmount: 0,
+      totalPaid: 0
+    });
+    const ledgerBackedAmendment = await database.amendBookingQuote(paymentBooking.id, {
+      newQuoteAmount: 30,
+      reason: 'Client approved revised package after scope discussion',
+      clientAccepted: true,
+      acceptanceChannel: 'WhatsApp',
+      idempotencyKey: 'quote-amendment-ledger-001'
+    }, 'ci-test');
+    assert.equal(ledgerBackedAmendment.previousQuoteAmount, 200);
+    const bookingAfterLedgerAmendment = await database.getBookingById(paymentBooking.id);
+    assert.equal(bookingAfterLedgerAmendment?.totalPaid, 40,
+      'quote amendment must restore net paid from immutable payment and refund events, not stale projections');
+    assert.equal(bookingAfterLedgerAmendment?.flaggedOverpayment, true,
+      'quote amendment must flag ledger-backed cash above the revised quote');
+    assert.equal(bookingAfterLedgerAmendment?.paymentStatus, 'Paid',
+      'quote amendment must derive payment status from ledger-backed cash totals');
 
     console.log('Firestore transaction tests passed: booking create/update/delete, duplicate conversion protection, client ledger reconciliation, expense CRUD, inquiry update/delete atomicity, atomic password/session rotation and revocation, audit atomicity, and invalid refund rollback.');
   } finally {
