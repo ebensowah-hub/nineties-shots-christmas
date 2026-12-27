@@ -1737,11 +1737,6 @@ export class Database {
       error.code = 'INVALID_FINANCIAL_VALUE';
       throw error;
     }
-    if (changesQuoteFields) {
-      const error: any = new Error('Booking quotes must be changed through the client-approved quote amendment workflow.');
-      error.code = 'QUOTE_AMENDMENT_REQUIRED';
-      throw error;
-    }
     const totalPaid = Math.max(0, Math.round((collected - refund + Number.EPSILON) * 100) / 100);
     const paymentStatus: PaymentStatus = derivePaymentStatus(quote, collected, refund, deposit);
     const allowedBookingStatuses: BookingStatus[] = ['Inquiry', 'Quoted', 'Awaiting Deposit', 'Confirmed', 'In Progress', 'Completed', 'Cancelled'];
