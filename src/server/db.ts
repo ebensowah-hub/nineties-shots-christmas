@@ -1737,6 +1737,11 @@ export class Database {
       error.code = 'INVALID_FINANCIAL_VALUE';
       throw error;
     }
+    if (changesQuoteFields) {
+      const error: any = new Error('Booking quotes must be changed through the client-approved quote amendment workflow.');
+      error.code = 'QUOTE_AMENDMENT_REQUIRED';
+      throw error;
+    }
     const totalPaid = Math.max(0, Math.round((collected - refund + Number.EPSILON) * 100) / 100);
     const paymentStatus: PaymentStatus = derivePaymentStatus(quote, collected, refund, deposit);
     const allowedBookingStatuses: BookingStatus[] = ['Inquiry', 'Quoted', 'Awaiting Deposit', 'Confirmed', 'In Progress', 'Completed', 'Cancelled'];
@@ -2311,11 +2316,6 @@ export class Database {
           Object.prototype.hasOwnProperty.call(editableUpdates, field) &&
           (editableUpdates as any)[field] !== (booking as any)[field]
         );
-        if (changesQuoteFields) {
-          const error: any = new Error('Booking quotes must be changed through the client-approved quote amendment workflow.');
-          error.code = 'QUOTE_AMENDMENT_REQUIRED';
-          throw error;
-        }
         if (changesFinancialFields) {
           const ledgerEvents = await transaction.get(
             firestore.collection('financialEvents').where('bookingId', '==', id).limit(1)
@@ -2356,6 +2356,11 @@ export class Database {
         if (refund > collected) {
           const error: any = new Error('Refund amount cannot exceed the total amount collected.');
           error.code = 'INVALID_FINANCIAL_VALUE';
+          throw error;
+        }
+        if (changesQuoteFields) {
+          const error: any = new Error('Booking quotes must be changed through the client-approved quote amendment workflow.');
+          error.code = 'QUOTE_AMENDMENT_REQUIRED';
           throw error;
         }
         const totalPaid = Math.max(0, Math.round((collected - refund + Number.EPSILON) * 100) / 100);
@@ -2417,11 +2422,6 @@ export class Database {
       Object.prototype.hasOwnProperty.call(editableUpdates, field) &&
       (editableUpdates as any)[field] !== (booking as any)[field]
     );
-    if (changesQuoteFields) {
-      const error: any = new Error('Booking quotes must be changed through the client-approved quote amendment workflow.');
-      error.code = 'QUOTE_AMENDMENT_REQUIRED';
-      throw error;
-    }
     if (changesFinancialFields) {
       const ledgerEvents = this.firestore && this.firestoreAvailable
         ? await this.firestore.collection('financialEvents').where('bookingId', '==', id).limit(1).get()
