@@ -195,11 +195,17 @@ export async function loginAdmin(
 
 export async function adminLogout(): Promise<void> {
   try {
-    await fetch('/api/admin/logout', {
+    const res = await fetch('/api/admin/logout', {
       method: 'POST',
       headers: getAuthHeaders()
     });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ message: 'The server could not confirm session revocation.' }));
+      throw new Error(err.message || err.error || 'The server could not confirm session revocation.');
+    }
   } finally {
+    // Always remove this device's bearer token, even when server-side revocation
+    // fails. The caller can then warn that the remote session may remain active.
     clearStoredAdminToken();
   }
 }
