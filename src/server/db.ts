@@ -2284,7 +2284,7 @@ export class Database {
       }
       if (refunded > collected) {
         const error: any = new Error('Recorded refunds exceed the ledger collected total. Quote amendment was not committed.');
-        error.code = 'FINANCIAL_HISTORY_INCONSISTENT';
+        error.code = 'FINANCIAL_RECORD_LOCKED';
         throw error;
       }
       const totalPaid = Math.max(0, Math.round((collected - refunded + Number.EPSILON) * 100) / 100);
