@@ -378,7 +378,7 @@ export class Database {
     try {
       return await this.firestore.runTransaction(async (transaction) => operation(transaction, this.firestore!));
     } catch (err: any) {
-      if (['INVALID_FINANCIAL_VALUE', 'DUPLICATE_CONVERSION', 'RECORD_NOT_FOUND', 'FINANCIAL_RECORD_LOCKED', 'CLIENT_IDENTITY_CONFLICT', 'CLIENT_LINK_REVIEW_REQUIRED', 'IDEMPOTENCY_CONFLICT'].includes(err?.code)) {
+      if (['INVALID_FINANCIAL_VALUE', 'DUPLICATE_CONVERSION', 'RECORD_NOT_FOUND', 'FINANCIAL_RECORD_LOCKED', 'QUOTE_AMENDMENT_REQUIRED', 'CLIENT_IDENTITY_CONFLICT', 'CLIENT_LINK_REVIEW_REQUIRED', 'IDEMPOTENCY_CONFLICT'].includes(err?.code)) {
         throw err;
       }
       console.error('[DB] Firestore transaction failure:', err?.code || 'UNKNOWN', err?.message || err);
@@ -2530,6 +2530,14 @@ export class Database {
         const bookingSnap = await transaction.get(bookingRef);
         if (!bookingSnap.exists) return false;
         const booking = bookingSnap.data() as Booking;
+        const quoteAmendments = await transaction.get(
+          firestore.collection('bookingQuoteAmendments').where('bookingId', '==', id).limit(1)
+        );
+        if (!quoteAmendments.empty) {
+          const error: any = new Error('This booking has an agreed-quote amendment history and cannot be deleted. Cancel or archive it instead so the approval history remains intact.');
+          error.code = 'FINANCIAL_RECORD_LOCKED';
+          throw error;
+        }
         const ledgerEvents = await transaction.get(
           firestore.collection('financialEvents').where('bookingId', '==', id).limit(1)
         );
@@ -2613,6 +2621,12 @@ export class Database {
     if (!snap.exists) return false;
 
     const booking = snap.data() as Booking;
+    const quoteAmendments = await db.collection('bookingQuoteAmendments').where('bookingId', '==', id).limit(1).get();
+    if (!quoteAmendments.empty) {
+      const error: any = new Error('This booking has an agreed-quote amendment history and cannot be deleted. Cancel or archive it instead so the approval history remains intact.');
+      error.code = 'FINANCIAL_RECORD_LOCKED';
+      throw error;
+    }
     const financialHistory = [
       booking.quoteAmount, booking.originalAmount, booking.depositAmount,
       booking.additionalPayment, booking.finalPayment, booking.refundAmount,
