@@ -122,6 +122,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({ user, onLogout, onView
       setStats(dashboardData.stats);
       setInquiries(inquiriesData.inquiries || []);
       setBookings(bookingsData.bookings || []);
+      setSelectedBooking(previous => previous ? (bookingsData.bookings || []).find(booking => booking.id === previous.id) || previous : null);
       setClients(clientsData.clients || []);
       setPortfolio(portfolioData.portfolio || []);
       setServices(servicesData.services || []);
@@ -157,6 +158,8 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({ user, onLogout, onView
   const handleLogout = async () => {
     try {
       await adminLogout();
+    } catch (error) {
+      window.alert('You have been signed out on this device, but the server could not confirm revocation of the remote session. If this persists, use “Revoke all sessions” after signing in again.');
     } finally {
       onLogout();
     }
@@ -382,6 +385,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({ user, onLogout, onView
                   onDeleteBooking={handleDeleteBooking}
                   isCreatingNew={isCreatingNewBooking}
                   onCloseCreateNew={() => setIsCreatingNewBooking(false)}
+                  onRefreshAll={loadAllData}
                 />
               )}
 

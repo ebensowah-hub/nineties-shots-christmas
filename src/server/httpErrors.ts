@@ -36,6 +36,13 @@ export function sendStorageAwareError(res: Response, err: any, fallbackMessage: 
     });
     return;
   }
+  if (err?.code === 'IDEMPOTENCY_CONFLICT') {
+    res.status(409).json({
+      error: 'IDEMPOTENCY_CONFLICT',
+      message: err?.message || 'This request key was already used with different financial details.'
+    });
+    return;
+  }
   if (err?.code === 'CLIENT_LINK_REVIEW_REQUIRED') {
     res.status(409).json({
       error: 'CLIENT_LINK_REVIEW_REQUIRED',
