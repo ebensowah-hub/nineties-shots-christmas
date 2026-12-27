@@ -2259,8 +2259,34 @@ export class Database {
         currency: 'GHS', reason, clientAccepted: true, acceptanceChannel: input.acceptanceChannel,
         acceptedAt: now, recordedAt: now, actor: adminUsername, idempotencyKey, requestFingerprint
       };
-      const collected = roundNonNegativeMoney(Number(booking.depositAmount || 0) + Number(booking.additionalPayment || 0) + Number(booking.finalPayment || 0), 'Collected total');
-      const refunded = roundNonNegativeMoney(booking.refundAmount || 0, 'Refund total');
+      // Once ledger events exist, derive cash totals from the immutable event
+      // history rather than mutable booking summary fields. Legacy bookings with
+      // no ledger history retain their existing projection until first ledger write.
+      const ledgerSnapshot = await transaction.get(
+        firestore.collection('financialEvents').where('bookingId', '==', bookingId)
+      );
+      let collected: number;
+      let refunded: number;
+      if (ledgerSnapshot.empty) {
+        collected = roundNonNegativeMoney(
+          Number(booking.depositAmount || 0) + Number(booking.additionalPayment || 0) + Number(booking.finalPayment || 0),
+          'Collected total'
+        );
+        refunded = roundNonNegativeMoney(booking.refundAmount || 0, 'Refund total');
+      } else {
+        const ledgerRows = ledgerSnapshot.docs.map((doc: any) => doc.data() as FinancialEvent);
+        collected = roundNonNegativeMoney(ledgerRows
+          .filter(event => event.eventType === 'payment' || event.eventType === 'opening_balance')
+          .reduce((sum, event) => sum + Number(event.amount || 0), 0), 'Ledger collected total');
+        refunded = roundNonNegativeMoney(ledgerRows
+          .filter(event => event.eventType === 'refund')
+          .reduce((sum, event) => sum + Number(event.amount || 0), 0), 'Ledger refunded total');
+      }
+      if (refunded > collected) {
+        const error: any = new Error('Recorded refunds exceed the ledger collected total. Quote amendment was not committed.');
+        error.code = 'FINANCIAL_HISTORY_INCONSISTENT';
+        throw error;
+      }
       const totalPaid = Math.max(0, Math.round((collected - refunded + Number.EPSILON) * 100) / 100);
       const audit = this.buildAuditLog('Booking Quote Amended', adminUsername, 'booking', bookingId, 'Changed agreed quote for ' + booking.bookingReference + ' from GH₵' + previousQuoteAmount.toFixed(2) + ' to GH₵' + newQuoteAmount.toFixed(2) + '. Reason: ' + reason + '. Client accepted via ' + input.acceptanceChannel + '.');
       transaction.create(amendmentRef, sanitizeForFirestore(amendment));
