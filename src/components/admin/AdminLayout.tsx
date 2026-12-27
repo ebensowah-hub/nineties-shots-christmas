@@ -158,6 +158,8 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({ user, onLogout, onView
   const handleLogout = async () => {
     try {
       await adminLogout();
+    } catch (error) {
+      window.alert('You have been signed out on this device, but the server could not confirm revocation of the remote session. If this persists, use “Revoke all sessions” after signing in again.');
     } finally {
       onLogout();
     }
